@@ -1075,6 +1075,8 @@ struct Index {
     for (const file of files) {
       fileNames.push(file.name);
     }
+    LinkLog.write('img', '发送 ' + parts.length + ' 张：'
+      + parts.map((part: PromptImagePart) => Math.round(part.base64.length / 1024) + 'KB').join(','));
     this.runtime.sendPrompt(text, parts, files, fileNames);
     // 发送后输入框会从多行缩回单行、坞跟着变矮。必须等这一帧布局落定再滚，
     // 否则滚动是按旧高度算的，收回去之后新消息就矮到坞后面去了。
@@ -1099,7 +1101,7 @@ struct Index {
         }
         const pixel: image.PixelMap = data.getPrimaryPixelMap();
         compressPixelMap(pixel).then((picked: PickedImage) => {
-          this.pendingImages = this.pendingImages.concat([picked]);
+          this.appendPendingImages([picked]);
           promptAction.showToast({ message: this.tr('已粘贴图片') });
         }).catch(() => undefined);
       }).catch(() => undefined);
@@ -1137,7 +1139,7 @@ struct Index {
         });
       }
       if (accepted.length > 0) {
-        this.pendingImages = this.pendingImages.concat(accepted);
+        this.appendPendingImages(accepted);
       }
     }).catch((error: Error) => {
       this.pickingImages = false;
@@ -1210,7 +1212,7 @@ struct Index {
           this.collabMsg = this.tr('接收中…（数据还不完整）');
           return;
         }
-        this.pendingImages = this.pendingImages.concat([picked]);
+        this.appendPendingImages([picked]);
         this.collabMsg = '';
         this.imageMenuOpen = false;
         promptAction.showToast({ message: this.tr('已从其它设备取到图片') });
@@ -1346,11 +1348,30 @@ struct Index {
       if (picked === undefined) {
         return;
       }
-      this.pendingImages = this.pendingImages.concat([picked]);
+      this.appendPendingImages([picked]);
     }).catch((error: Error) => {
       this.pickingImages = false;
       promptAction.showToast({ message: this.tr('拍照失败：') + error.message });
     });
+  }
+
+  /** 统一入口：按签名去重后再挂到待发送区，同一张图不会挂两遍。 */
+  private appendPendingImages(list: PickedImage[]): void {
+    if (list.length === 0) {
+      return;
+    }
+    const seen: Set<string> = new Set<string>();
+    const merged: PickedImage[] = [];
+    for (const image of this.pendingImages.concat(list)) {
+      const signature: string = image.base64.length + ':' + image.base64.substring(0, 64);
+      if (seen.has(signature)) {
+        continue;
+      }
+      seen.add(signature);
+      merged.push(image);
+    }
+    this.pendingImages = merged;
+    LinkLog.write('img', '待发送 ' + merged.length + ' 张（本次加 ' + list.length + ' 张）');
   }
 
   private removePendingImage(index: number): void {
@@ -1819,8 +1840,17 @@ struct Index {
     for (const body of local) {
       push(body);
     }
+    // 本地预览已经画了的张数，主机附件里对应的那几张就不要再画：
+    // 「一张图既在本地预览、又在主机附件里」的两条来源只留一条，不再靠字节比较碰运气。
+    const hydrated: string[] = [];
     for (const attachmentId of item.imageAttachmentIds) {
-      push(this.runtime.imageFor(attachmentId));
+      const body: string = this.runtime.imageFor(attachmentId);
+      if (body.length > 0) {
+        hydrated.push(body);
+      }
+    }
+    for (let i = local.length; i < hydrated.length; i++) {
+      push(hydrated[i]);
     }
     return out;
   }
@@ -9377,7 +9407,7 @@ struct Index {
                 promptAction.showToast({ message: this.tr('这张图读不出来') });
                 return;
               }
-              this.pendingImages = this.pendingImages.concat(accepted);
+              this.appendPendingImages(accepted);
               promptAction.showToast({ message: this.tr('图片已加入待发送') });
             }).catch(() => undefined);
           })

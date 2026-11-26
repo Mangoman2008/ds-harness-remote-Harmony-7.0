@@ -3214,6 +3214,11 @@ export class AppRuntime {
         if (!item.imageAttachmentIds.includes(attachmentId) || item.images.includes(body)) {
           continue;
         }
+        // 本地已经有预览的图片不要再补主机那份：两份字节不同（本地压过、主机是上传原样），
+        // 补进来就会在同一气泡里变成两张。补图只用于「这条历史消息完全没有本地预览」。
+        if (item.images.length > 0) {
+          continue;
+        }
         const updated: ChatItem = cloneItem(item);
         updated.images = updated.images.concat([body]);
         updated.rev += 1;

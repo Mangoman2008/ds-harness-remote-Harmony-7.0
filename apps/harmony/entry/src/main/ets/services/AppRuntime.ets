@@ -1337,6 +1337,35 @@ export class AppRuntime {
     this.notify();
   }
 
+  /**
+   * 会话里切换主机（顶栏胶囊 → 切换主机）。
+   *
+   * 不能直接调 connectDevice：它只在「设备页」或「聊天页但正在重连」时才干活，
+   * 在正常聊天里会直接 return —— 表现就是点了没反应。
+   * 这里先把当前连接拆掉退回设备页，再连新的那台。
+   */
+  async switchHost(deviceId: string): Promise<void> {
+    if (deviceId.length === 0) {
+      return;
+    }
+    if (deviceId === this.connectedDeviceId) {
+      return;
+    }
+    LinkLog.write('conn', '切换主机 → ' + deviceId + '（原 ' + this.connectedDeviceId + '）');
+    this.teardownConnection();
+    this.keepAliveDeviceId = '';
+    this.clearReconnectTimer();
+    this.clearNetLossCheck();
+    this.clearConnectDeadline();
+    this.reconnectExhausted = false;
+    this.reconnectAttempt = 0;
+    this.reconnectStatus = '';
+    this.errorMsg = '';
+    this.phase = PHASE_DEVICES;
+    this.notify();
+    await this.connectDevice(deviceId);
+  }
+
   /** 设备列表里「断开连接」用：真的拆掉会话。 */
   disconnectAndClose(): void {
     if (this.phase !== PHASE_CHAT && this.phase !== PHASE_DEVICES) {

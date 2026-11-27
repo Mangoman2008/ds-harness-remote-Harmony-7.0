@@ -158,4 +158,8 @@
   ④ DSH Web 局域网直连：向主机申请一次性授权（dsh.web.lan.direct.open），
      用 browserGrant 换 cookie 后内嵌打开网页版；拿不到授权时仍可手动填地址。
 
+- 修「会话里切换主机点了没反应」：原来直接调 connectDevice，而它只在设备页（或聊天页正在重连）
+  才干活，正常聊天里会被直接 return。现在先拆掉当前连接退回设备页，再连新的主机，并给出
+  「正在切换到 X」提示。
+
 贡献者：[Mangoman2008](https://github.com/Mangoman2008)。

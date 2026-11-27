@@ -449,6 +449,8 @@ function buildEnglish(): Map<string, string> {
   map.set('用主机地址', 'Use host address');
   map.set('主机没有提供局域网地址（', 'The host did not provide a LAN address (');
   map.set('），请手动填写', '), please fill it in manually');
+  map.set('正在切换到 ', 'Switching to ');
+  map.set('切换失败：', 'Switch failed: ');
   map.set('上一页', 'Previous');
   map.set('下一页', 'Next');
   map.set('图片加入待发送', 'Add image to draft');

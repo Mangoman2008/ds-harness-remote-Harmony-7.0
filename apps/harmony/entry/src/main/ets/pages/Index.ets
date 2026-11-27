@@ -10507,9 +10507,13 @@ struct Index {
                   ? 'rgba(34,211,238,0.45)' : this.pal().border })
                 .onClick(() => {
                   this.hostSwitcherOpen = false;
-                  if (device.deviceId !== this.runtime.connectedDeviceId) {
-                    this.runtime.connectDevice(device.deviceId).catch(() => undefined);
+                  if (device.deviceId === this.runtime.connectedDeviceId) {
+                    return;
                   }
+                  promptAction.showToast({ message: this.tr('正在切换到 ') + this.displayNameFor(device) });
+                  this.runtime.switchHost(device.deviceId).catch((error: Error) => {
+                    promptAction.showToast({ message: this.tr('切换失败：') + error.message });
+                  });
                 })
               }
             }, (device: RemoteHostDevice) => 'switch:' + device.deviceId + ':' + device.online)

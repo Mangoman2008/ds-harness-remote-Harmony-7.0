@@ -1135,6 +1135,41 @@ export class HarnessAlphaClient {
     return receiptId;
   }
 
+  /**
+   * 主机侧把 Office 文档渲染成 PDF（officeKit，老主机是 officeToPdf）。
+   * 客户端不碰 Office 格式：只拿渲染好的 PDF 字节，交给现有的 PDF 阅读器。
+   */
+  async officeGeneration(): Promise<string> {
+    const timeoutMs: number = 120000;
+    try {
+      return officeGenerationValue(await this.callValue('officeKit/generation', {}, timeoutMs));
+    } catch (error) {
+      if (!officeFallbackAllowed(error)) {
+        throw new Error(String(error));
+      }
+      return officeGenerationValue(await this.callValue('officeToPdf/generation', {}, timeoutMs));
+    }
+  }
+
+  /** 让主机把某个工作区文件渲染成 PDF，返回 base64。 */
+  async renderOfficePdf(sessionId: string, path: string): Promise<string> {
+    const args: Record<string, Object> = {
+      'workspaceFileScopeId': sessionId,
+      'path': path,
+      'priority': 'foreground'
+    };
+    let value: Record<string, Object> | undefined = undefined;
+    try {
+      value = asRecord(await this.callValue('officeKit/render', args, 120000));
+    } catch (error) {
+      if (!officeFallbackAllowed(error)) {
+        throw new Error(String(error));
+      }
+      value = asRecord(await this.callValue('officeToPdf/render', args, 120000));
+    }
+    return value === undefined ? '' : jsonStr(value, 'data', '');
+  }
+
   /** Answer an `approval/requested` frame ('allowed-once' | 'rejected'). */
   async respondApproval(frameRpcId: string, sessionId: string, approvalId: string, outcome: string): Promise<void> {
     const known: boolean = this.pendingEvents.has(frameRpcId);
@@ -1814,4 +1849,23 @@ function assistantStreamAttempt(value: Record<string, Object>, defaultNextIndex:
     return undefined;
   }
   return state;
+}
+
+/** officeKit/generation 可能直接给字符串，也可能包在 { generation } 里。 */
+function officeGenerationValue(value: Object): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  const root: Record<string, Object> | undefined = asRecord(value);
+  return root === undefined ? '' : jsonStr(root, 'generation', '');
+}
+
+/** 只有「主机没有这个端点」这类错误才回退到老接口；渲染失败要直接报给用户。 */
+function officeFallbackAllowed(error: Object): boolean {
+  if (!(error instanceof RemoteGatewayError)) {
+    return false;
+  }
+  return ['METHOD_NOT_ALLOWED', 'METHOD_NOT_FOUND', 'unknown-endpoint',
+    'gateway/invocation-unavailable', 'gateway/method-unavailable',
+    'gateway/definition-unavailable'].indexOf(error.code) >= 0;
 }

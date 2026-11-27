@@ -445,6 +445,12 @@ function buildEnglish(): Map<string, string> {
   map.set('加载中…', 'Loading…');
   map.set('加载更早的消息', 'Load earlier messages');
   map.set('在相机界面切到附近设备', 'Switch to the nearby device inside the camera');
+  map.set('主机没能渲染这个文档：', 'The host could not render this document: ');
+  map.set('用主机地址', 'Use host address');
+  map.set('主机没有提供局域网地址（', 'The host did not provide a LAN address (');
+  map.set('），请手动填写', '), please fill it in manually');
+  map.set('上一页', 'Previous');
+  map.set('下一页', 'Next');
   map.set('图片加入待发送', 'Add image to draft');
   map.set('图片已加入待发送', 'Image added to the draft');
   map.set('这张图读不出来', 'This image cannot be read');

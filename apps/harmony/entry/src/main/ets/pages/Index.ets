@@ -29,6 +29,7 @@ import {
 import { PickedImage, captureImage, compressPixelMap, pickImages, pickedImageFromBase64 }
   from '../services/ImagePicker';
 import { CrossDevice } from '../services/CrossDevice';
+import { DshWebGrant } from '../net/DshWebGrant';
 import { CrossDeviceCapture } from '../services/CrossDeviceCapture';
 import { CollaborationServiceFilter, CollaborationDeviceFilterType, createCollaborationServiceMenuItems,
   CollaborationServiceStateDialog } from '@kit.ServiceCollaborationKit';
@@ -233,6 +234,8 @@ struct Index {
   @State messageActionText: string = '';
   @State messageActionKind: string = '';
   @State messageActionSeq: number = 0;
+  /** 超长用户消息的分页：item.id → 当前页（从 0 开始）。 */
+  @State userMsgPage: Record<string, number> = {};
   /** 被长按那条消息自带的图片（base64），可直接拿来当待发送。 */
   @State messageActionImages: string[] = [];
   @State messageActionTime: number = 0;
@@ -1353,6 +1356,52 @@ struct Index {
       this.pickingImages = false;
       promptAction.showToast({ message: this.tr('拍照失败：') + error.message });
     });
+  }
+
+  /**
+   * 超长用户消息分页：按行切成每页约 1500 字，避免一条消息铺满好几屏。
+   * 短消息只有一页，调用方据此决定要不要画翻页条。
+   */
+  private userMessagePages(item: ChatItem): string[] {
+    if (item.text.length <= 1500) {
+      return [item.text];
+    }
+    const lines: string[] = item.text.split('\n');
+    const pages: string[] = [];
+    let buffer: string[] = [];
+    let chars: number = 0;
+    for (const line of lines) {
+      buffer.push(line);
+      chars += line.length + 1;
+      if (chars >= 1500) {
+        pages.push(buffer.join('\n'));
+        buffer = [];
+        chars = 0;
+      }
+    }
+    if (buffer.length > 0) {
+      pages.push(buffer.join('\n'));
+    }
+    return pages.length > 0 ? pages : [item.text];
+  }
+
+  private userPageOf(item: ChatItem, total: number): number {
+    const raw: number | undefined = this.userMsgPage[item.id];
+    const page: number = raw === undefined ? 0 : raw;
+    if (page < 0) {
+      return 0;
+    }
+    return page >= total ? total - 1 : page;
+  }
+
+  private setUserPage(itemId: string, page: number): void {
+    const next: Record<string, number> = {};
+    const keys: string[] = Object.keys(this.userMsgPage);
+    for (const key of keys) {
+      next[key] = this.userMsgPage[key];
+    }
+    next[itemId] = page;
+    this.userMsgPage = next;
   }
 
   /** 统一入口：按签名去重后再挂到待发送区，同一张图不会挂两遍。 */
@@ -6012,6 +6061,7 @@ struct Index {
             .alignItems(HorizontalAlign.Center)
           }
         }, (item: ChatItem) => `${item.id}#${item.rev}#${this.languageMode}#${this.textScaleValue}`
+          + (item.kind === 'user' ? `#up${this.userMsgPage[item.id] === undefined ? 0 : this.userMsgPage[item.id]}` : '')
           + (this.isPendingInteraction(item) ? `#t${this.waitTick}` : ''))
       }
       .layoutWeight(1)
@@ -8346,10 +8396,34 @@ struct Index {
                     this.toggleHeartbeat(item);
                   })
               } else {
-                Text(item.text)
+                Text(this.userMessagePages(item)[this.userPageOf(item, this.userMessagePages(item).length)])
                   .fontSize(this.fs(15))
                   .fontColor('#FFFFFF')
                   .textAlign(TextAlign.Start)
+                if (this.userMessagePages(item).length > 1) {
+                  Row({ space: 12 }) {
+                    Text(this.tr('上一页'))
+                      .fontSize(this.fs(11))
+                      .fontColor('rgba(255,255,255,0.85)')
+                      .onClick(() => {
+                        const total: number = this.userMessagePages(item).length;
+                        this.setUserPage(item.id, Math.max(0, this.userPageOf(item, total) - 1));
+                      })
+                    Text((this.userPageOf(item, this.userMessagePages(item).length) + 1)
+                      + ' / ' + this.userMessagePages(item).length)
+                      .fontSize(this.fs(11))
+                      .fontColor('rgba(255,255,255,0.65)')
+                    Text(this.tr('下一页'))
+                      .fontSize(this.fs(11))
+                      .fontColor('rgba(255,255,255,0.85)')
+                      .onClick(() => {
+                        const total: number = this.userMessagePages(item).length;
+                        this.setUserPage(item.id, Math.min(total - 1,
+                          this.userPageOf(item, total) + 1));
+                      })
+                  }
+                  .margin({ top: 2 })
+                }
               }
             }
             if (item.files.length > 0) {
@@ -9130,14 +9204,39 @@ struct Index {
     this.messageActionsOpen = true;
   }
 
-  /** 点开一个文件：PDF 交给系统 PDF Kit，其它按文本预览。 */
+  /**
+   * 点开一个文件：PDF 交给系统 PDF Kit；Office 文档先让主机渲染成 PDF 再看；
+   * 其它按文本预览。
+   */
   private openFilePreview(path: string): void {
     const lower: string = path.toLowerCase();
+    const isOffice: boolean = AppRuntime.isOfficePath(path);
     const isPdf: boolean = lower.endsWith('.pdf');
-    this.previewIsPdf = isPdf;
+    this.previewIsPdf = isPdf || isOffice;
     this.pdfError = '';
-    if (!isPdf) {
+    if (!isPdf && !isOffice) {
       this.runtime.previewFile(path);
+      return;
+    }
+    if (isOffice) {
+      this.runtime.filePreviewPath = path;
+      this.runtime.filePreviewLoading = true;
+      this.runtime.filePreviewError = '';
+      this.runtime.notify();
+      this.runtime.renderOfficePdfBuffer(path).then((buffer: ArrayBuffer) => {
+        this.pdfController.loadDocumentFromMemory(buffer).then(() => {
+          this.runtime.filePreviewLoading = false;
+          this.runtime.notify();
+        }).catch((error: Error) => {
+          this.pdfError = error.message;
+          this.runtime.filePreviewLoading = false;
+          this.runtime.notify();
+        });
+      }).catch((error: Error) => {
+        this.pdfError = this.tr('主机没能渲染这个文档：') + error.message;
+        this.runtime.filePreviewLoading = false;
+        this.runtime.notify();
+      });
       return;
     }
     this.runtime.filePreviewPath = path;
@@ -10573,6 +10672,36 @@ struct Index {
     }
   }
 
+  /**
+   * 用主机下发的「局域网 + 一次性授权」直接打开网页版：
+   * 先 POST browserGrant 到 /__remote/session 换 cookie，再进正页。
+   * 拿不到授权（非 LAN / 主机不支持 / 形状不对）就退回手动填地址。
+   */
+  private openLanWebConsole(): void {
+    this.runtime.openLanWeb().then((grant: DshWebGrant) => {
+      if (!this.webConsoleOpen) {
+        this.runtime.closeLanWeb().catch(() => undefined);
+        return;
+      }
+      this.webConsoleInput = grant.webUrl;
+      this.webConsoleSrc = grant.webUrl;
+      this.webConsoleError = '';
+      this.webConsoleLoading = true;
+      const html: string = '<!doctype html><meta name="referrer" content="same-origin">'
+        + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+        + 'script-src \'unsafe-inline\'; form-action \'self\'">'
+        + '<form method="post" action="/__remote/session">'
+        + '<input type="hidden" name="browserGrant" value="' + grant.browserGrant + '"></form>'
+        + '<script>document.forms[0].submit()</script>';
+      this.webConsoleController.loadData(html, 'text/html', 'UTF-8',
+        grant.webUrl + '__remote/session-bootstrap', '');
+    }).catch((error: Error) => {
+      this.webConsoleLoading = false;
+      this.webConsoleError = this.tr('主机没有提供局域网地址（') + error.message
+        + this.tr('），请手动填写');
+    });
+  }
+
   private loadWebConsole(url: string): void {
     let normalized: string = url.trim();
     if (normalized.length === 0) {
@@ -10603,6 +10732,15 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal().text)
         Blank()
+        if (this.runtime.canOpenLanWeb()) {
+          Text(this.tr('用主机地址'))
+            .fontSize(this.fs(13))
+            .fontColor('#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              this.openLanWebConsole();
+            })
+        }
         Text(this.tr('刷新'))
           .fontSize(this.fs(13))
           .fontColor('#22D3EE')
@@ -10627,6 +10765,7 @@ struct Index {
           .onClick(() => {
             this.webConsoleOpen = false;
             this.webConsoleSrc = '';
+            this.runtime.closeLanWeb().catch(() => undefined);
           })
       }
       .width('100%')

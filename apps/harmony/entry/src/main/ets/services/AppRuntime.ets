@@ -15,6 +15,8 @@ import { HostPluginBundle } from '../net/PluginInventory';
 import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
+import { DshWebLan } from '../net/DshWebLan';
+import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
   DirectoryEntry, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
   HarnessWorkspaceSnapshot, HistoryPage, PromptImagePart, PromptFilePart } from '../net/HarnessClient';
@@ -1569,6 +1571,32 @@ export class AppRuntime {
   }
 
   /** 读主机上的文件字节（不转文本），给 PDF 这类需要二进制的内容用。 */
+  /** 这个扩展名是不是 Office 文档（主机侧渲染成 PDF 再看）。 */
+  static isOfficePath(path: string): boolean {
+    const lower: string = path.toLowerCase();
+    return ['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.rtf', '.csv']
+      .some((ext: string) => lower.endsWith(ext));
+  }
+
+  /**
+   * 让主机把 Office 文档渲染成 PDF，返回 PDF 字节。
+   * 走的是主机侧 officeKit（老主机 officeToPdf），客户端不需要任何 Office 解析能力。
+   */
+  async renderOfficePdfBuffer(path: string): Promise<ArrayBuffer> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const sessionId: string = this.currentSessionId;
+    if (harness === undefined || sessionId.length === 0) {
+      throw new Error('还没连上会话');
+    }
+    const base64: string = await harness.renderOfficePdf(sessionId, path);
+    if (base64.length === 0) {
+      throw new Error('主机没有返回渲染结果');
+    }
+    const helper: util.Base64Helper = new util.Base64Helper();
+    const bytes: Uint8Array = helper.decodeSync(base64);
+    return bytes.buffer as ArrayBuffer;
+  }
+
   async readFileBuffer(path: string): Promise<ArrayBuffer> {
     const base64: string = await this.readImageBase64(path);
     const helper: util.Base64Helper = new util.Base64Helper();
@@ -4830,6 +4858,43 @@ export class AppRuntime {
     this.notify();
   }
 
+  /** 局域网直连 DSH Web 的授权（用完要 close）。 */
+  private lanWebLease: DshWebLan | undefined = undefined;
+
+  /** 能不能直接向主机要局域网 Web 地址（只有 LAN 直连时才行）。 */
+  canOpenLanWeb(): boolean {
+    return this.transportLabel === 'lan' && this.core !== undefined;
+  }
+
+  /**
+   * 向主机要一份 DSH Web 的局域网授权。
+   * 失败（不支持 / 不是 LAN / 形状不对）就抛错，调用方退回手动填地址。
+   */
+  async openLanWeb(): Promise<DshWebGrant> {
+    const core: RemoteClientCore | undefined = this.core;
+    if (core === undefined) {
+      throw new Error('还没连上主机');
+    }
+    if (this.transportLabel !== 'lan') {
+      throw new Error('当前不是局域网直连，无法直接打开网页版');
+    }
+    await this.closeLanWeb();
+    const lease: DshWebLan = new DshWebLan(core, (): boolean => this.transportLabel === 'lan'
+      && this.core === core);
+    this.lanWebLease = lease;
+    const grant: DshWebGrant = await lease.open();
+    LinkLog.write('web', '拿到局域网 Web 授权 ' + grant.origin);
+    return grant;
+  }
+
+  async closeLanWeb(): Promise<void> {
+    const lease: DshWebLan | undefined = this.lanWebLease;
+    this.lanWebLease = undefined;
+    if (lease !== undefined) {
+      await lease.close().catch(() => undefined);
+    }
+  }
+
   setWebConsoleUrl(url: string): void {
     this.webConsoleUrl = url;
     this.store.saveWebConsoleUrl(url);
@@ -4944,6 +5009,32 @@ export class AppRuntime {
   }
 
   /** 诊断面板的行内容（也用于「复制全部」）。 */
+  /**
+   * 当前走中继时的路径细节：是独立中继还是控制通道转发、节点地址与节点 ID。
+   * 连接详情里直接显示，用户回报「走的是哪条中继」不用再翻日志。
+   */
+  relayDetailLines(): string[] {
+    const relay: RelayTransport | undefined = this.activeRelay;
+    const rows: string[] = [];
+    if (relay === undefined || this.transportLabel !== 'relay') {
+      return rows;
+    }
+    if (relay.hasActiveRelayNode()) {
+      rows.push('中继路径：已连接独立中继');
+      const nodeHost: string = relay.relayNodeHost();
+      const nodeId: string = relay.relayNodeId();
+      if (nodeHost.length > 0) {
+        rows.push('节点地址：' + nodeHost);
+      }
+      if (nodeId.length > 0) {
+        rows.push('节点 ID：' + nodeId);
+      }
+    } else if (relay.usesControlRelay()) {
+      rows.push('中继路径：控制通道转发');
+    }
+    return rows;
+  }
+
   diagnosticsLines(): string[] {
     const relay: RelayTransport | undefined = this.activeRelay;
     const silence: string = relay !== undefined
@@ -4970,16 +5061,8 @@ export class AppRuntime {
       rows.push('直连：' + (this.transportLabel === 'lan' || this.transportLabel === 'p2p'
         ? '已直连' : (skip.length > 0 ? skip : '未尝试')));
     }
-    if (relay !== undefined && this.transportLabel === 'relay') {
-      if (relay.hasActiveRelayNode()) {
-        const host: string = relay.relayNodeHost();
-        const nodeId: string = relay.relayNodeId();
-        rows.push('中继：独立中继'
-          + (host.length > 0 ? ' · ' + host : '')
-          + (nodeId.length > 0 ? ' · ID ' + nodeId.slice(0, 8) : ''));
-      } else if (relay.usesControlRelay()) {
-        rows.push('中继：控制通道转发');
-      }
+    for (const row of this.relayDetailLines()) {
+      rows.push(row);
     }
     rows.push('链路：' + silence);
     const heartbeat: string = relay !== undefined && relay.heartbeatIntervalMs() > 0

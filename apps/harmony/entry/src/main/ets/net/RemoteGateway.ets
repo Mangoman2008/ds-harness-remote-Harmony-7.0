@@ -1,5 +1,6 @@
 import { RemoteClientCore, RemoteClientError, RemoteEvent } from './RemoteClientCore';
-import { jsonStr, jsonValue, asRecord, asBool } from '../protocol/Types';
+import { jsonStr, jsonNum, jsonValue, asRecord, asBool } from '../protocol/Types';
+import { util } from '@kit.ArkTS';
 import { randomId } from '../crypto/Bytes';
 
 /** Gateway-level failure raised by RemoteGateway and HarnessAlphaClient. */
@@ -33,6 +34,8 @@ export class RemoteGatewayStream {
   private handler: StreamHandler;
   private closed: boolean = false;
   private unsubscribes: (() => void)[] = [];
+  /** 主机会把超大帧（比如整段历史快照）切成 chunked transfer 让客户端自己拉。 */
+  private reading: boolean = false;
 
   constructor(streamId: string, client: RemoteClientCore, handler: StreamHandler) {
     this.streamId = streamId;
@@ -93,9 +96,88 @@ export class RemoteGatewayStream {
     if (streamId !== this.streamId || !hasValue) {
       return;
     }
+    // 超大帧：主机只推一个 transfer 描述符，真正的字节要用 harness.remote.transfer.read 分块拉。
+    const descriptor: Record<string, Object> | undefined = asRecord(data['transfer']);
+    if (descriptor !== undefined) {
+      if (this.reading) {
+        this.rejectFrame();
+        return;
+      }
+      this.reading = true;
+      this.readFrame(descriptor).catch(() => this.rejectFrame());
+      return;
+    }
     const value: Object | undefined = jsonValue(data, 'value');
     if (value !== undefined) {
       this.handler.onFrame(value);
+    }
+  }
+
+  private rejectFrame(): void {
+    if (this.closed) {
+      return;
+    }
+    this.close(true);
+    this.handler.onClosed(new RemoteGatewayError('INVALID_MESSAGE', 'Invalid Harness stream transfer.'));
+  }
+
+  /**
+   * 按索引把分块拉回来拼成一整帧再交给 handler。
+   * 每块大小与总量都做校验（编码长度、实际字节数、帧归属），任何一条不符就整帧作废。
+   */
+  private async readFrame(descriptor: Record<string, Object>): Promise<void> {
+    const transferId: string = jsonStr(descriptor, 'transferId', '');
+    if (transferId.length === 0) {
+      throw new Error('Missing transfer ID.');
+    }
+    const chunkSize: number = 512 * 1024;
+    const total: number = jsonNum(descriptor, 'totalBytes', 0);
+    const count: number = jsonNum(descriptor, 'totalChunks', 0);
+    try {
+      if (descriptor['kind'] !== 'chunked' || !Number.isSafeInteger(total) || total <= 0
+        || total > 288 * 1024 * 1024 || count !== Math.ceil(total / chunkSize)) {
+        throw new Error('Invalid transfer dimensions.');
+      }
+      const bytes: Uint8Array = new Uint8Array(total);
+      const helper: util.Base64Helper = new util.Base64Helper();
+      for (let index = 0; index < count; index++) {
+        const params: Record<string, Object> = { 'transferId': transferId, 'index': index };
+        const result: Record<string, Object> | undefined =
+          asRecord(await this.client.rpc('harness.remote.transfer.read', params, 30000));
+        if (this.closed) {
+          return;
+        }
+        if (result === undefined || result['transferId'] !== transferId || result['index'] !== index) {
+          throw new Error('Invalid transfer chunk.');
+        }
+        const expected: number = Math.min(chunkSize, total - index * chunkSize);
+        const encoded: string = jsonStr(result, 'data', '');
+        if (encoded.length !== Math.ceil(expected / 3) * 4) {
+          throw new Error('Invalid encoded chunk size.');
+        }
+        const chunk: Uint8Array = helper.decodeSync(encoded);
+        if (chunk.length !== expected) {
+          throw new Error('Invalid chunk size.');
+        }
+        bytes.set(chunk, index * chunkSize);
+      }
+      const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { fatal: true });
+      const frame: Record<string, Object> | undefined =
+        asRecord(JSON.parse(decoder.decodeToString(bytes)) as Object);
+      if (frame === undefined || frame['streamId'] !== this.streamId
+        || frame['hasValue'] !== true || frame['transfer'] !== undefined) {
+        throw new Error('Invalid transferred frame.');
+      }
+      const value: Object | undefined = jsonValue(frame, 'value');
+      if (value !== undefined) {
+        this.handler.onFrame(value);
+      }
+    } catch (error) {
+      this.rejectFrame();
+    } finally {
+      this.reading = false;
+      const params: Record<string, Object> = { 'transferId': transferId };
+      await this.client.rpc('harness.remote.transfer.close', params, 5000).catch(() => undefined);
     }
   }
 

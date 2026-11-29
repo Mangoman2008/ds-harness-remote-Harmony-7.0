@@ -797,7 +797,16 @@ export class AppRuntime {
   /** 发消息用的 sessionId（Bot 私聊段或群自己的会话）。 */
   botTargetSession: string = '';
   botRows: BotRow[] = [];
+  /**
+   * 会话是否在跑。
+   * 主机私聊 `chat` 不回 running（只有群聊回），所以这里 = 主机值 || 轮询到的
+   * `state.work.turns` 里有当前会话。见 applyBotRunning()。
+   */
   botRunning: boolean = false;
+  /** 主机 chat 页自己回的 running（将来主机补上就直接用）。 */
+  private botRunningHost: boolean = false;
+  /** 每 2 秒随 state 回来的「哪个会话有一轮在跑」：sessionId → 开始时间。 */
+  private botTurns: Record<string, number> = {};
   botSpeaking: string = '';
   botLoading: boolean = false;
   botSending: boolean = false;
@@ -837,6 +846,8 @@ export class AppRuntime {
     }
     this.botStateRaw = await api.call('state', null);
     this.botTeam = parseBotTeam(this.botStateRaw);
+    this.botTurns = this.botTeam.turns;
+    this.applyBotRunning();
     this.notify();
     this.ensureBotAvatars(this.botTeam.bots).catch(() => undefined);
   }
@@ -852,17 +863,34 @@ export class AppRuntime {
     this.botHasMore = false;
     this.botError = '';
     this.botLoading = true;
+    this.botRunningHost = false;
+    this.applyBotRunning();
     this.notify();
+    LinkLog.write('bot', '打开 ' + kind + ' id=' + id + ' session=' + (sessionId.length > 0 ? '有' : '无'));
     try {
       await this.refreshBotTeam();
       await this.loadBotPage(false);
       this.startBotPolling();
+      LinkLog.write('bot', '打开完成 rows=' + this.botRows.length
+        + ' running=' + (this.botRunning ? '1' : '0'));
     } catch (error) {
       this.botError = errorMessage(error);
+      LinkLog.write('bot', '打开失败 ' + this.botError);
     } finally {
       this.botLoading = false;
       this.notify();
     }
+  }
+
+  /**
+   * 重算「这个会话是否在跑」。
+   * 主机 chat 页没有 running 字段时，用 `state.work.turns` 里有没有当前会话兜底；
+   * 主机以后补了 running，两者取或，谁先到都算（最多差一个 2 秒轮询周期）。
+   */
+  private applyBotRunning(): void {
+    const session: string = this.botTargetSession;
+    const turnRunning: boolean = session.length > 0 && this.botTurns[session] !== undefined;
+    this.botRunning = this.botRunningHost || turnRunning;
   }
 
   /** 加载一页：older=true 时往更早翻。 */
@@ -879,7 +907,8 @@ export class AppRuntime {
     this.botCursor = asRecord(value['cursor']) !== undefined
       ? asRecord(value['cursor']) as Record<string, Object> : null;
     this.botHasMore = this.botCursor !== null;
-    this.botRunning = asBool(value['running']) === true;
+    this.botRunningHost = asBool(value['running']) === true;
+    this.applyBotRunning();
     this.botSpeaking = jsonStr(value, 'speaking', '');
     if (older) {
       // 旧页拼在前面；同 id 的行去重（实时行会被完整行替换）
@@ -940,22 +969,29 @@ export class AppRuntime {
     LinkLog.write('bot', '发送 1 条（图片 ' + images + ' 张）→ ' + this.botTargetName);
   }
 
-  /** 停掉当前群成员 / Bot 手里的活。 */
-  async stopBotTarget(): Promise<void> {
+  /**
+   * 停掉当前群成员 / Bot 手里的活。
+   * 返回 true 表示主机接受了停止请求。注意：只中断「这一轮对话」，
+   * 这一轮里已经转成后台运行的 shell 任务由宿主 DSH 管着，不会跟着停——
+   * 界面据此给用户一句明确提示，不去动宿主的后台任务语义。
+   */
+  async stopBotTarget(): Promise<boolean> {
     const api: BotApi | undefined = this.botClient();
     if (api === undefined) {
-      return;
+      return false;
     }
     try {
       if (this.botTargetKind === 'room') {
         await api.stopMemberWork(this.botTargetId, this.botSpeaking);
       } else {
-        await api.stopChat(this.botTargetSession);
+        await api.stopChat(this.botTargetId);
       }
       await this.loadBotPage(false);
+      return true;
     } catch (error) {
       this.botError = errorMessage(error);
       this.notify();
+      return false;
     }
   }
 
@@ -1311,6 +1347,7 @@ export class AppRuntime {
     this.botCursor = null;
     this.botHasMore = false;
     this.botRunning = false;
+    this.botRunningHost = false;
     this.botSpeaking = '';
     this.botError = '';
     this.notify();

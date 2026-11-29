@@ -10521,23 +10521,32 @@ struct Index {
             .backgroundColor('rgba(248,87,73,0.12)')
             .borderRadius(8)
             .onClick(() => {
-              this.runtime.stopBotTarget().catch(() => undefined);
+              this.runtime.stopBotTarget().then((stopped: boolean) => {
+                if (stopped) {
+                  // 宿主语义：停止只中断这一轮，已转后台的 shell 任务还在跑，说清楚免得用户以为没停
+                  promptAction.showToast({
+                    message: this.tr('已停止本轮；已转到后台的命令仍在主机上跑'),
+                    duration: 3200
+                  });
+                }
+              }).catch(() => undefined);
             })
         }
-        if (this.runtime.botTargetId.length === 0) {
-          Text(this.runtime.botInboxOpen ? this.tr('队伍') : this.tr('收件箱'))
+        if (this.botTargetIdUi.length === 0) {
+          Text(this.botInboxOpenUi ? this.tr('队伍') : this.tr('收件箱'))
             .fontSize(this.fs(12))
             .fontColor('#22D3EE')
             .padding({ left: 8 })
             .onClick(() => {
               this.runtime.botInboxOpen = !this.runtime.botInboxOpen;
+              this.botInboxOpenUi = this.runtime.botInboxOpen;
               if (this.runtime.botInboxOpen) {
                 this.runtime.loadBotInbox().catch(() => undefined);
               }
               this.runtime.notify();
             })
         }
-        if (this.runtime.botTargetId.length === 0) {
+        if (this.botTargetIdUi.length === 0) {
           Text(this.tr('设置'))
             .fontSize(this.fs(12))
             .fontColor('#22D3EE')

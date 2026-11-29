@@ -118,6 +118,11 @@ export class BotTeam {
   views: BotViewRow[] = [];
   readOnly: boolean = false;
   revision: number = 0;
+  /**
+   * 会话 → 这一轮开始的时间戳（毫秒），来自 `state.work.turns`（主机 turnsView()）。
+   * Bot 私聊的 `chat` 不返回 running，只能靠它判断「这个会话正在跑」。
+   */
+  turns: Record<string, number> = {};
 }
 
 const BOT_TIMEOUT_MS: number = 30000;
@@ -246,8 +251,9 @@ export class BotApi {
     return await this.call('stop-member-work', payload);
   }
 
-  async stopChat(sessionId: string): Promise<Record<string, Object>> {
-    return await this.call('stop-chat', { 'sessionId': sessionId });
+  /** 停掉一个 Bot 私聊里正在跑的那一轮。主机读的是 `botId`，不是 sessionId。 */
+  async stopChat(botId: string): Promise<Record<string, Object>> {
+    return await this.call('stop-chat', { 'botId': botId });
   }
 
   async taskCancel(taskId: string): Promise<Record<string, Object>> {
@@ -360,6 +366,15 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
   const team: BotTeam = new BotTeam();
   team.readOnly = asBool(value['readOnly']) === true;
   team.revision = jsonNum(value, 'revision', 0);
+  // state.work.turns：每 2 秒随 state 回来的「哪个会话有一轮在跑」——私聊 running 的唯一来源
+  const stateWork: Record<string, Object> | undefined = asRecord(value['work']);
+  const turns: Record<string, Object> | undefined =
+    stateWork === undefined ? undefined : asRecord(stateWork['turns']);
+  if (turns !== undefined) {
+    for (const key of Object.keys(turns)) {
+      team.turns[key] = jsonNum(turns, key, 0);
+    }
+  }
   const bots: Object[] | undefined = asArray(value['bots']);
   if (bots !== undefined) {
     for (const item of bots) {

@@ -260,6 +260,22 @@ export class BotApi {
     return await this.call('usage-summary', { 'botId': botId });
   }
 
+  /**
+   * 分块下载 Bot 聊天里的文件：`file-download` 每次最多回 512 KiB，
+   * 用 `offset` 逐块拉，`done` 为真时结束。
+   */
+  async fileDownload(sessionId: string, path: string, offset: number,
+    version: number): Promise<Record<string, Object>> {
+    const payload: Record<string, Object> = { 'sessionId': sessionId, 'path': path };
+    if (offset > 0) {
+      payload['offset'] = offset;
+    }
+    if (version > 0) {
+      payload['version'] = version;
+    }
+    return await this.call('file-download', payload);
+  }
+
   /** 记忆（某个 Bot 或群）。 */
   async memoryView(botId: string, roomId: string): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = {};

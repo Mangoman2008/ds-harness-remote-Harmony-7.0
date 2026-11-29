@@ -1206,6 +1206,60 @@ export class AppRuntime {
     }
   }
 
+  /**
+   * 分块下载 Bot 聊天里的文件（附件），返回字节。
+   * 单块 512 KiB，按 nextOffset 一直拉到达 done；上限 64 MB。
+   */
+  async downloadBotFile(path: string): Promise<ArrayBuffer> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined || this.botTargetSession.length === 0) {
+      throw new Error('会话还没准备好');
+    }
+    const limit: number = AppRuntime.FILE_PREVIEW_LIMIT;
+    const parts: Uint8Array[] = [];
+    let offset: number = 0;
+    let version: number = 0;
+    let total: number = 0;
+    for (let guard = 0; guard < 512; guard++) {
+      const value: Record<string, Object> = await api.fileDownload(this.botTargetSession,
+        path, offset, version);
+      const data: string = jsonStr(value, 'data', '');
+      if (data.length === 0) {
+        break;
+      }
+      const bytes: Uint8Array = new util.Base64Helper().decodeSync(data);
+      parts.push(bytes);
+      total += bytes.length;
+      if (total > limit) {
+        throw new Error('文件超过 ' + Math.round(limit / 1024 / 1024) + ' MB');
+      }
+      this.fileReadProgress = -1;
+      version = jsonNum(value, 'version', version);
+      if (asBool(value['done']) === true) {
+        break;
+      }
+      const next: number = jsonNum(value, 'nextOffset', offset + bytes.length);
+      if (next <= offset) {
+        break;
+      }
+      offset = next;
+      this.fileReadProgress = total / Math.max(total, jsonNum(value, 'size', total));
+      this.notify();
+    }
+    this.fileReadProgress = -1;
+    this.notify();
+    if (parts.length === 0) {
+      throw new Error('主机没返回文件内容');
+    }
+    const out: Uint8Array = new Uint8Array(total);
+    let at: number = 0;
+    for (const part of parts) {
+      out.set(part, at);
+      at += part.length;
+    }
+    return out.buffer as ArrayBuffer;
+  }
+
   /** 旁问：一条问、一条答（只留在本机面板里，不进会话历史）。 */
   sideOpen: boolean = false;
   sideInput: string = '';

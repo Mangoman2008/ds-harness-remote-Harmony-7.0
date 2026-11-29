@@ -15,7 +15,7 @@ import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
 import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
-import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewRow } from '../net/BotApi';
+import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
@@ -10945,20 +10945,36 @@ struct Index {
             .width('100%')
         }
         Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(row.options, (option: string) => {
-            Text(option)
+          ForEach(row.actions, (action: BotViewAction) => {
+            Text(action.label)
               .fontSize(this.fs(11))
-              .fontColor('#22D3EE')
+              .fontColor(action.kind === 'cancel' ? this.pal().text2 : '#22D3EE')
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
               .margin({ right: 6, bottom: 4 })
               .backgroundColor('rgba(34,211,238,0.12)')
               .borderRadius(8)
               .onClick(() => {
-                this.runtime.replyBotView(row.sessionId, row.id, option).catch(() => undefined);
+                // 主机的 view-reply 要 action = 交互节点 id，values 按控件类型给：
+                // options → { selected: [label] }；confirm/cancel → { confirmed }；submit → {}
+                const values: Record<string, Object> = {};
+                if (action.kind === 'options') {
+                  values['selected'] = [action.label as Object];
+                } else if (action.kind === 'confirm') {
+                  values['confirmed'] = true;
+                } else if (action.kind === 'cancel') {
+                  values['confirmed'] = false;
+                }
+                this.runtime.replyBotView(row.sessionId, row.id, action.id, values).catch(() => undefined);
               })
-          }, (option: string) => 'v:' + row.id + ':' + option)
+          }, (action: BotViewAction) => 'v:' + row.id + ':' + action.id + ':' + action.label)
         }
         .width('100%')
+        if (row.actions.length === 0) {
+          Text(this.tr('这张卡片需要在电脑上打开（客户端只支持按钮/选项卡）'))
+            .fontSize(this.fs(10))
+            .fontColor(this.pal().text3)
+            .width('100%')
+        }
       }
       .width('100%')
       .padding(10)

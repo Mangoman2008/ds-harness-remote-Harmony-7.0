@@ -92,12 +92,20 @@ export class BotQuestionRow {
 }
 
 /** 交互卡片（state.views）。 */
+/** 卡片里的一个可点动作：节点 id + 类型 + 按钮文字。 */
+export class BotViewAction {
+  id: string = '';
+  kind: string = '';
+  label: string = '';
+}
+
 export class BotViewRow {
   id: string = '';
   sessionId: string = '';
   title: string = '';
   text: string = '';
   options: string[] = [];
+  actions: BotViewAction[] = [];
 }
 
 export class BotTeam {
@@ -205,9 +213,12 @@ export class BotApi {
     return await this.call('approval-answer', payload);
   }
 
-  /** 提问：sessionId + questionId + 选中的答案文本。 */
+  /**
+   * 提问：sessionId + questionId + 回答。
+   * 主机要的是 `{ selected: [label] }` 或 `{ custom: '文本' }`，传裸字符串会被拒（Nothing to send）。
+   */
   async answerQuestion(sessionId: string, questionId: string,
-    answer: string): Promise<Record<string, Object>> {
+    answer: Object): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = {
       'sessionId': sessionId,
       'questionId': questionId,
@@ -441,17 +452,11 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       if (card !== undefined) {
         one.title = jsonStr(card, 'title', jsonStr(card, 'heading', ''));
         one.text = jsonStr(card, 'text', jsonStr(card, 'body', ''));
-        const actions: Object[] | undefined = asArray(card['options']);
-        const buttons: Object[] | undefined = actions !== undefined ? actions : asArray(card['actions']);
-        if (buttons !== undefined) {
-          for (const button of buttons) {
-            const obj: Record<string, Object> | undefined = asRecord(button);
-            if (obj !== undefined) {
-              one.options.push(jsonStr(obj, 'label', jsonStr(obj, 'value', '')));
-            } else if (typeof button === 'string') {
-              one.options.push(button as string);
-            }
-          }
+        // 主机给的是规范化 deep-view 树（stack/row/children…），交互控件是树里的
+        // options / confirm / form / submit 节点，每个带 id；回填时必须用节点 id 当 action。
+        collectViewActions(card, one.actions);
+        if (one.title.length === 0) {
+          one.title = firstViewText(card);
         }
       }
       team.views.push(one);
@@ -540,4 +545,104 @@ export function parseBotNotices(value: Record<string, Object>): BotNotice[] {
     out.push(one);
   }
   return out;
+}
+
+/** 卡片里可点的控件类型（deep-view 的交互节点）。 */
+const VIEW_INTERACTIVE: string[] = ['options', 'confirm', 'form', 'submit'];
+
+/** 在规范化 view 树里找交互节点，摊平成按钮列表（节点 id 就是回填要用的 action）。 */
+export function collectViewActions(node: Object, out: BotViewAction[]): void {
+  if (Array.isArray(node)) {
+    for (const item of node as Object[]) {
+      collectViewActions(item, out);
+    }
+    return;
+  }
+  const rec: Record<string, Object> | undefined = asRecord(node);
+  if (rec === undefined) {
+    return;
+  }
+  const type: string = jsonStr(rec, 'type', '');
+  const id: string = jsonStr(rec, 'id', '');
+  if (id.length > 0 && type === 'options') {
+    const options: Object[] | undefined = asArray(rec['options']);
+    if (options !== undefined) {
+      for (const option of options) {
+        const obj: Record<string, Object> | undefined = asRecord(option);
+        let label: string = '';
+        if (obj !== undefined) {
+          label = jsonStr(obj, 'label', jsonStr(obj, 'value', ''));
+        } else if (typeof option === 'string') {
+          label = option as string;
+        }
+        if (label.length > 0) {
+          const action: BotViewAction = new BotViewAction();
+          action.id = id;
+          action.kind = 'options';
+          action.label = label;
+          out.push(action);
+        }
+      }
+    }
+  } else if (id.length > 0 && type === 'submit') {
+    const action: BotViewAction = new BotViewAction();
+    action.id = id;
+    action.kind = 'submit';
+    action.label = jsonStr(rec, 'label', '确定');
+    out.push(action);
+  } else if (id.length > 0 && type === 'confirm') {
+    const yes: BotViewAction = new BotViewAction();
+    yes.id = id;
+    yes.kind = 'confirm';
+    yes.label = jsonStr(rec, 'confirmLabel', '确认');
+    out.push(yes);
+    const no: BotViewAction = new BotViewAction();
+    no.id = id;
+    no.kind = 'cancel';
+    no.label = jsonStr(rec, 'cancelLabel', '取消');
+    out.push(no);
+  }
+  if (VIEW_INTERACTIVE.indexOf(type) >= 0) {
+    return;
+  }
+  for (const key of Object.keys(rec)) {
+    const child: Object = rec[key];
+    if (Array.isArray(child) || asRecord(child) !== undefined) {
+      collectViewActions(child, out);
+    }
+  }
+}
+
+/** 卡片没有 title 时，拿树里第一段文字当标题。 */
+export function firstViewText(node: Object): string {
+  if (Array.isArray(node)) {
+    for (const item of node as Object[]) {
+      const found: string = firstViewText(item);
+      if (found.length > 0) {
+        return found;
+      }
+    }
+    return '';
+  }
+  const rec: Record<string, Object> | undefined = asRecord(node);
+  if (rec === undefined) {
+    return '';
+  }
+  const type: string = jsonStr(rec, 'type', '');
+  if (type === 'text') {
+    const text: string = jsonStr(rec, 'text', jsonStr(rec, 'value', ''));
+    if (text.length > 0) {
+      return text;
+    }
+  }
+  for (const key of Object.keys(rec)) {
+    const child: Object = rec[key];
+    if (Array.isArray(child) || asRecord(child) !== undefined) {
+      const found: string = firstViewText(child);
+      if (found.length > 0) {
+        return found;
+      }
+    }
+  }
+  return '';
 }

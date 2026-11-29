@@ -471,6 +471,10 @@ function buildEnglish(): Map<string, string> {
   map.set('拒绝', 'Reject');
   map.set('主机在等你回答', 'The host is waiting for your answer');
   map.set('卡片', 'Card');
+  map.set('已停止本轮；已转到后台的命令仍在主机上跑',
+    'Stopped this turn. Commands already moved to the background keep running on the host');
+  map.set('这张卡片需要在电脑上打开（客户端只支持按钮/选项卡）',
+    'Open this card on the computer (the client renders buttons and choice cards only)');
   map.set('运行中', 'Running');
   map.set(' 个任务', ' tasks');
   map.set('加载更早', 'Load earlier');

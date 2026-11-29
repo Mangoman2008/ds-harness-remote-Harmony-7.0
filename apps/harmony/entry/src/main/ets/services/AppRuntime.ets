@@ -1184,7 +1184,12 @@ export class AppRuntime {
       return;
     }
     try {
-      await api.answerQuestion(sessionId, questionId, answer);
+      // 主机契约（ds-bot answerQuestion → questionReply）：answer 必须是
+      // { selected: [选项 label] } 或 { custom: '自由输入' }，直接传字符串会被判成
+      // 「Nothing to send」。这里按单选选项提交。
+      const payload: Record<string, Object> = {};
+      payload['selected'] = [answer as Object];
+      await api.answerQuestion(sessionId, questionId, payload);
       await this.refreshBotTeam();
       await this.loadBotPage(false);
     } catch (error) {
@@ -1193,14 +1198,15 @@ export class AppRuntime {
     }
   }
 
-  /** 交互卡片的选择/确认。 */
-  async replyBotView(sessionId: string, viewId: string, action: string): Promise<void> {
+  /** 交互卡片的选择/确认：action 是交互节点 id，values 按节点类型给。 */
+  async replyBotView(sessionId: string, viewId: string, action: string,
+    values: Record<string, Object> | null): Promise<void> {
     const api: BotApi | undefined = this.botClient();
     if (api === undefined) {
       return;
     }
     try {
-      await api.viewReply(sessionId, viewId, action, null);
+      await api.viewReply(sessionId, viewId, action, values);
       await this.refreshBotTeam();
       await this.loadBotPage(false);
     } catch (error) {

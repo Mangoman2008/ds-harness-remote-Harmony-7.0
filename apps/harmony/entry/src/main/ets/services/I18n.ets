@@ -451,6 +451,13 @@ function buildEnglish(): Map<string, string> {
   map.set('），请手动填写', '), please fill it in manually');
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
+  map.set('加载更早', 'Load earlier');
+  map.set('发送失败：', 'Send failed: ');
+  map.set('未命名', 'Untitled');
+  map.set('主机上没有机器人或群组（要先在主机装 ds-bot 并建 Bot）', 'No bots or group chats on the host (install ds-bot and create a Bot first)');
+  map.set('这一轮在跑，可以先说下一句…', 'A round is running — you can queue the next message…');
+  map.set('对 ', 'Say something to ');
+  map.set(' 说点什么', ' …');
   map.set('上一页', 'Previous');
   map.set('下一页', 'Next');
   map.set('图片加入待发送', 'Add image to draft');

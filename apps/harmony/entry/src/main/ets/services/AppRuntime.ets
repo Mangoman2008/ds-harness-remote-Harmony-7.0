@@ -16,6 +16,8 @@ import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/H
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
+import { BotApi, BotRow, BotTeam, parseBotRows } from '../net/BotApi';
+import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
   DirectoryEntry, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
@@ -778,6 +780,198 @@ export class AppRuntime {
     const request: Record<string, Object> = { 'route': 'api/bot', 'body': body };
     const value: Object = await core.rpc('plugin.route.call', request);
     return parseBotCatalog(value);
+  }
+
+  // ——— DS-Bot（阶段一：目录 → 会话 → 收发 → 任务状态） ———
+
+  /** 队伍快照（机器人 / 群 / 待办 / 跑着的活）。 */
+  botTeam: BotTeam = new BotTeam();
+  /** 当前打开的是 `bot` 还是 `room`。 */
+  botTargetKind: string = '';
+  botTargetId: string = '';
+  botTargetName: string = '';
+  /** 发消息用的 sessionId（Bot 私聊段或群自己的会话）。 */
+  botTargetSession: string = '';
+  botRows: BotRow[] = [];
+  botRunning: boolean = false;
+  botSpeaking: string = '';
+  botLoading: boolean = false;
+  botSending: boolean = false;
+  botError: string = '';
+  botHasMore: boolean = false;
+  private botCursor: Record<string, Object> | null = null;
+  private botPollTimer: number = -1;
+  private botPollBusy: boolean = false;
+
+  private botClient(): BotApi | undefined {
+    const core: RemoteClientCore | undefined = this.core;
+    return core === undefined ? undefined : new BotApi(core);
+  }
+
+  /** 拉一次队伍（目录页用）。 */
+  async refreshBotTeam(): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      throw new Error('尚未连接主机');
+    }
+    this.botTeam = await api.state();
+    this.notify();
+  }
+
+  /** 打开一个 Bot 私聊或群聊，并加载最新一页。 */
+  async openBotTarget(kind: string, id: string, name: string, sessionId: string): Promise<void> {
+    this.botTargetKind = kind;
+    this.botTargetId = id;
+    this.botTargetName = name;
+    this.botTargetSession = sessionId;
+    this.botRows = [];
+    this.botCursor = null;
+    this.botHasMore = false;
+    this.botError = '';
+    this.botLoading = true;
+    this.notify();
+    try {
+      await this.loadBotPage(false);
+      this.startBotPolling();
+    } catch (error) {
+      this.botError = errorMessage(error);
+    } finally {
+      this.botLoading = false;
+      this.notify();
+    }
+  }
+
+  /** 加载一页：older=true 时往更早翻。 */
+  async loadBotPage(older: boolean): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined || this.botTargetId.length === 0) {
+      return;
+    }
+    const cursor: Record<string, Object> | null = older ? this.botCursor : null;
+    const value: Record<string, Object> = this.botTargetKind === 'room'
+      ? await api.roomChat(this.botTargetId, cursor)
+      : await api.chat(this.botTargetId, cursor);
+    const rows: BotRow[] = parseBotRows(value);
+    this.botCursor = asRecord(value['cursor']) !== undefined
+      ? asRecord(value['cursor']) as Record<string, Object> : null;
+    this.botHasMore = this.botCursor !== null;
+    this.botRunning = asBool(value['running']) === true;
+    this.botSpeaking = jsonStr(value, 'speaking', '');
+    if (older) {
+      // 旧页拼在前面；同 id 的行去重（实时行会被完整行替换）
+      const known: Set<string> = new Set<string>();
+      for (const row of this.botRows) {
+        known.add(row.id);
+      }
+      const head: BotRow[] = [];
+      for (const row of rows) {
+        if (!known.has(row.id)) {
+          head.push(row);
+          known.add(row.id);
+        }
+      }
+      this.botRows = head.concat(this.botRows);
+    } else {
+      this.botRows = rows;
+    }
+    this.notify();
+  }
+
+  /** 发一条消息（图片先 stage 再发）。 */
+  async sendBotMessage(text: string, images: PickedImage[]): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined || this.botTargetSession.length === 0) {
+      throw new Error('会话还没准备好');
+    }
+    if (this.botSending) {
+      return;
+    }
+    this.botSending = true;
+    this.botError = '';
+    this.notify();
+    try {
+      const ids: string[] = [];
+      for (const image of images) {
+        const staged: string = await api.stageImage(image.mediaType, image.base64);
+        if (staged.length > 0) {
+          ids.push(staged);
+        }
+      }
+      await api.send(this.botTargetSession, text, ids);
+      this.runtime_logBotSend(ids.length);
+      await this.loadBotPage(false);
+    } catch (error) {
+      this.botError = errorMessage(error);
+    } finally {
+      this.botSending = false;
+      this.notify();
+    }
+  }
+
+  private runtime_logBotSend(images: number): void {
+    LinkLog.write('bot', '发送 1 条（图片 ' + images + ' 张）→ ' + this.botTargetName);
+  }
+
+  /** 停掉当前群成员 / Bot 手里的活。 */
+  async stopBotTarget(): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      if (this.botTargetKind === 'room') {
+        await api.stopMemberWork(this.botTargetId, this.botSpeaking);
+      } else {
+        await api.stopChat(this.botTargetSession);
+      }
+      await this.loadBotPage(false);
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 关掉会话并停止轮询。 */
+  closeBotTarget(): void {
+    this.stopBotPolling();
+    this.botTargetKind = '';
+    this.botTargetId = '';
+    this.botTargetName = '';
+    this.botTargetSession = '';
+    this.botRows = [];
+    this.botCursor = null;
+    this.botHasMore = false;
+    this.botRunning = false;
+    this.botSpeaking = '';
+    this.botError = '';
+    this.notify();
+  }
+
+  /** 会话开着时每 2 秒刷一次最新一页（0.6.8 没有 dsBot/feed）。 */
+  private startBotPolling(): void {
+    if (this.botPollTimer >= 0) {
+      return;
+    }
+    this.botPollTimer = setInterval(() => {
+      if (this.botPollBusy || this.botTargetId.length === 0 || this.botSending) {
+        return;
+      }
+      if (this.botTargetKind !== 'bot' && !this.botRunning) {
+        // 群聊空闲时降频：只在有活在跑时轮询
+        return;
+      }
+      this.botPollBusy = true;
+      this.loadBotPage(false).catch(() => undefined).finally(() => {
+        this.botPollBusy = false;
+      });
+    }, 2000);
+  }
+
+  private stopBotPolling(): void {
+    if (this.botPollTimer >= 0) {
+      clearInterval(this.botPollTimer);
+      this.botPollTimer = -1;
+    }
   }
 
   /** 会员状态：设置页显示，不用登录态以外的信息。 */

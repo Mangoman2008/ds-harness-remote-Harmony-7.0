@@ -15,6 +15,7 @@ import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
 import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
+import { BotCardRow, BotRow } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
@@ -436,6 +437,9 @@ struct Index {
   private pluginFormRevision: number = 0;
   /** DS-Bot 目录（机器人 + 群组）。 */
   @State botsOpen: boolean = false;
+  /** DS-Bot 会话页的输入框内容与滚动器。 */
+  @State botInput: string = '';
+  private botListScroller: Scroller = new Scroller();
   @State botsLoading: boolean = false;
   @State botsError: string = '';
   private bots: BotCatalogRow[] = [];
@@ -3994,6 +3998,12 @@ struct Index {
     this.botsOpen = true;
     this.botsLoading = true;
     this.botsError = '';
+    this.runtime.refreshBotTeam().then(() => {
+      this.botsLoading = false;
+    }).catch((error: Error) => {
+      this.botsLoading = false;
+      this.botsError = error.message;
+    });
     this.runtime.fetchBotCatalog().then((rows: BotCatalogRow[]) => {
       this.bots = rows;
       this.botsLoading = false;
@@ -10199,94 +10209,270 @@ struct Index {
   BotsOverlay() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Text(this.tr('DS-Bot'))
+        if (this.runtime.botTargetId.length > 0) {
+          Text('‹')
+            .fontSize(this.fs(18))
+            .fontColor('#22D3EE')
+            .padding({ left: 4, right: 8 })
+            .onClick(() => {
+              this.runtime.closeBotTarget();
+            })
+        }
+        Text(this.runtime.botTargetId.length > 0 ? this.runtime.botTargetName : this.tr('DS-Bot'))
           .fontSize(this.fs(16))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal().text)
-        Blank()
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.runtime.botTargetId.length > 0 && this.runtime.botRunning) {
+          Text(this.tr('停止'))
+            .fontSize(this.fs(12))
+            .fontColor('#F85749')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .backgroundColor('rgba(248,87,73,0.12)')
+            .borderRadius(8)
+            .onClick(() => {
+              this.runtime.stopBotTarget().catch(() => undefined);
+            })
+        }
         Text(this.tr('刷新'))
           .fontSize(this.fs(12))
           .fontColor('#22D3EE')
           .padding({ left: 8 })
           .onClick(() => {
-            this.openBotsOverlay();
+            if (this.runtime.botTargetId.length > 0) {
+              this.runtime.loadBotPage(false).catch(() => undefined);
+            } else {
+              this.openBotsOverlay();
+            }
           })
         Text(this.tr('收起'))
           .fontSize(this.fs(13))
           .fontColor('#22D3EE')
           .padding({ left: 8 })
           .onClick(() => {
+            this.runtime.closeBotTarget();
             this.botsOpen = false;
           })
       }
       .width('100%')
 
-      if (this.botsLoading) {
-        Row({ space: 8 }) {
-          LoadingProgress().width(16).height(16).color('#22D3EE')
-          Text(this.tr('读取 DS-Bot…')).fontSize(this.fs(12)).fontColor(this.pal().text3)
-        }
-      } else if (this.botsError.length > 0) {
-        Text(this.botsError)
-          .fontSize(this.fs(12))
-          .fontColor('#F5A623')
-          .width('100%')
-      } else if (this.bots.length === 0) {
-        Text(this.tr('暂无机器人或群组'))
-          .fontSize(this.fs(12))
-          .fontColor(this.pal().text3)
+      if (this.runtime.botTargetId.length === 0) {
+        this.BotTeamList()
       } else {
-        List({ space: 8 }) {
-          ForEach(this.bots, (bot: BotCatalogRow) => {
-            ListItem() {
-              Row({ space: 10 }) {
-                Text(bot.room ? '群' : '机')
-                  .fontSize(this.fs(10))
-                  .fontColor('#22D3EE')
-                  .width(22)
-                  .height(22)
-                  .textAlign(TextAlign.Center)
-                  .backgroundColor('rgba(34,211,238,0.12)')
-                  .borderRadius(6)
-                Column({ space: 2 }) {
-                  Text(bot.name)
-                    .fontSize(this.fs(13))
-                    .fontColor(this.pal().text)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(bot.room
-                    ? ('' + bot.memberIds.length + ' ' + this.tr('个成员'))
-                    : (bot.role.length > 0 ? bot.role : this.tr('机器人')) + (bot.model.length > 0 ? ' · ' + bot.model : ''))
-                    .fontSize(this.fs(10))
-                    .fontColor(this.pal().text3)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-                if (bot.pinned) {
-                  Text(this.tr('置顶'))
-                    .fontSize(this.fs(9))
-                    .fontColor('#4D6BFE')
-                }
-              }
-              .width('100%')
-              .padding(10)
-              .backgroundColor(this.pal().card)
-              .borderRadius(10)
-              .border({ width: 1, color: this.pal().border })
-            }
-          }, (bot: BotCatalogRow) => 'bot:' + bot.id)
-        }
-        .layoutWeight(1)
-        .width('100%')
-        .scrollBar(BarState.Off)
+        this.BotConversation()
       }
     }
     .width('100%')
     .height('100%')
     .padding({ left: 14, right: 14, top: 14, bottom: 18 })
     .backgroundColor(this.pal().bg)
+  }
+
+  /** DS-Bot 目录：机器人 + 群聊。 */
+  @Builder
+  BotTeamList() {
+    if (this.botsLoading) {
+      Row({ space: 8 }) {
+        LoadingProgress().width(16).height(16).color('#22D3EE')
+        Text(this.tr('读取 DS-Bot…')).fontSize(this.fs(12)).fontColor(this.pal().text3)
+      }
+    } else if (this.botsError.length > 0) {
+      Text(this.botsError)
+        .fontSize(this.fs(12))
+        .fontColor('#F5A623')
+        .width('100%')
+    } else if (this.runtime.botTeam.bots.length === 0 && this.runtime.botTeam.rooms.length === 0) {
+      Text(this.tr('主机上没有机器人或群组（要先在主机装 ds-bot 并建 Bot）'))
+        .fontSize(this.fs(12))
+        .fontColor(this.pal().text3)
+        .width('100%')
+    } else {
+      List({ space: 8 }) {
+        ForEach(this.runtime.botTeam.bots, (bot: BotCardRow) => {
+          ListItem() {
+            this.BotTeamRow('机', bot.title, bot.text, true, () => {
+              this.runtime.openBotTarget('bot', bot.id, bot.title, bot.sessionId).catch(() => undefined);
+            })
+          }
+        }, (bot: BotCardRow) => 'bot:' + bot.id)
+        ForEach(this.runtime.botTeam.rooms, (room: BotCardRow) => {
+          ListItem() {
+            this.BotTeamRow('群', room.title, room.text, true, () => {
+              this.runtime.openBotTarget('room', room.id, room.title, room.sessionId).catch(() => undefined);
+            })
+          }
+        }, (room: BotCardRow) => 'room:' + room.id)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off)
+    }
+  }
+
+  @Builder
+  BotTeamRow(badge: string, name: string, subtitle: string, clickable: boolean, action: () => void) {
+    Row({ space: 10 }) {
+      Text(badge)
+        .fontSize(this.fs(10))
+        .fontColor('#22D3EE')
+        .width(22)
+        .height(22)
+        .textAlign(TextAlign.Center)
+        .backgroundColor('rgba(34,211,238,0.12)')
+        .borderRadius(6)
+      Column({ space: 2 }) {
+        Text(name.length > 0 ? name : this.tr('未命名'))
+          .fontSize(this.fs(13))
+          .fontColor(this.pal().text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (subtitle.length > 0) {
+          Text(subtitle)
+            .fontSize(this.fs(10))
+            .fontColor(this.pal().text3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Text('›')
+        .fontSize(this.fs(15))
+        .fontColor(this.pal().text3)
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.pal().card)
+    .borderRadius(10)
+    .border({ width: 1, color: this.pal().border })
+    .onClick(() => {
+      if (clickable) {
+        action();
+      }
+    })
+  }
+
+  /** 一个 Bot 私聊 / 群聊的会话页。 */
+  @Builder
+  BotConversation() {
+    if (this.runtime.botError.length > 0) {
+      Text(this.runtime.botError)
+        .fontSize(this.fs(11))
+        .fontColor('#F85749')
+        .width('100%')
+        .maxLines(2)
+    }
+    List({ space: 8 }) {
+      if (this.runtime.botHasMore) {
+        ListItem() {
+          Text(this.tr('加载更早'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ top: 6, bottom: 6 })
+            .onClick(() => {
+              this.runtime.loadBotPage(true).catch(() => undefined);
+            })
+        }
+      }
+      ForEach(this.runtime.botRows, (row: BotRow) => {
+        ListItem() {
+          this.BotRowView(row)
+        }
+      }, (row: BotRow) => row.id + ':' + row.text.length + ':' + (row.live ? 'l' : ''))
+    }
+    .layoutWeight(1)
+    .width('100%')
+    .scrollBar(BarState.Auto)
+    .onAppear(() => {
+      this.botListScroller.scrollEdge(Edge.Bottom);
+    })
+
+    Row({ space: 8 }) {
+      TextInput({ text: this.botInput, placeholder: this.runtime.botRunning
+        ? this.tr('这一轮在跑，可以先说下一句…')
+        : this.tr('对 ') + this.runtime.botTargetName + this.tr(' 说点什么') })
+        .layoutWeight(1)
+        .height(42)
+        .fontSize(this.fs(13))
+        .backgroundColor(this.pal().inputBg)
+        .fontColor(this.pal().text)
+        .placeholderColor(this.pal().text3)
+        .borderRadius(12)
+        .border({ width: 1, color: this.pal().border })
+        .padding({ left: 12, right: 12 })
+        .onChange((value: string) => {
+          this.botInput = value;
+        })
+        .onSubmit(() => {
+          this.sendBotInput();
+        })
+      Text(this.runtime.botSending ? '…' : this.tr('发送'))
+        .fontSize(this.fs(13))
+        .fontColor(this.runtime.botSending ? this.pal().text3 : '#22D3EE')
+        .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+        .borderRadius(12)
+        .backgroundColor('rgba(34,211,238,0.12)')
+        .onClick(() => {
+          this.sendBotInput();
+        })
+    }
+    .width('100%')
+  }
+
+  /** 一行消息：用户 / 机器人 / 事件。 */
+  @Builder
+  BotRowView(row: BotRow) {
+    if (row.kind === 'event') {
+      Text(row.text.length > 0 ? row.text : row.event)
+        .fontSize(this.fs(10))
+        .fontColor(this.pal().text3)
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 2, bottom: 2 })
+    } else {
+      Row() {
+        Column({ space: 4 }) {
+          if (row.kind !== 'user' && row.name.length > 0) {
+            Text(row.name)
+              .fontSize(this.fs(10))
+              .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
+          }
+          Text(row.text)
+            .fontSize(this.fs(14))
+            .fontColor(row.kind === 'user' ? '#FFFFFF' : this.pal().text)
+            .textAlign(TextAlign.Start)
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+        .backgroundColor(row.kind === 'user'
+          ? 'rgba(77,107,254,0.92)'
+          : this.pal().inputBg)
+        .borderRadius(14)
+        .constraintSize({ maxWidth: this.windowWidthVp > 0 ? this.windowWidthVp * 0.78 : 520 })
+      }
+      .width('100%')
+      .justifyContent(row.kind === 'user' ? FlexAlign.End : FlexAlign.Start)
+    }
+  }
+
+  private sendBotInput(): void {
+    const text: string = this.botInput.trim();
+    if (text.length === 0 || this.runtime.botSending) {
+      return;
+    }
+    this.botInput = '';
+    this.runtime.sendBotMessage(text, []).then(() => {
+      setTimeout(() => {
+        this.botListScroller.scrollEdge(Edge.Bottom);
+      }, 120);
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.tr('发送失败：') + error.message });
+    });
   }
 
   /** Git 审查：左边改动清单（可勾选），右边/下方看单个文件 diff。 */

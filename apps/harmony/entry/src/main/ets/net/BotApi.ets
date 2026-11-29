@@ -72,11 +72,42 @@ export class BotTaskRow {
   startedAt: number = 0;
 }
 
+/** 等用户批准的一条（state.work.approvals）。 */
+export class BotApprovalRow {
+  id: string = '';
+  sessionId: string = '';
+  botId: string = '';
+  roomId: string = '';
+  tool: string = '';
+  reason: string = '';
+  at: number = 0;
+}
+
+/** 等用户回答的一条（state.questions）。 */
+export class BotQuestionRow {
+  id: string = '';
+  sessionId: string = '';
+  question: string = '';
+  options: string[] = [];
+}
+
+/** 交互卡片（state.views）。 */
+export class BotViewRow {
+  id: string = '';
+  sessionId: string = '';
+  title: string = '';
+  text: string = '';
+  options: string[] = [];
+}
+
 export class BotTeam {
   bots: BotCardRow[] = [];
   rooms: BotCardRow[] = [];
   cards: BotCardRow[] = [];
   tasks: BotTaskRow[] = [];
+  approvals: BotApprovalRow[] = [];
+  questions: BotQuestionRow[] = [];
+  views: BotViewRow[] = [];
   readOnly: boolean = false;
   revision: number = 0;
 }
@@ -156,6 +187,7 @@ export class BotApi {
     return await this.call('image', payload);
   }
 
+  /** 收件箱：`since` 之后错过的提醒（重启后 boot 变了会 reset）。 */
   async notices(boot: number, since: number): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = {};
     if (boot > 0) {
@@ -319,6 +351,85 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       }
     }
   }
+  // 审批：state.work.approvals
+  const work: Record<string, Object> | undefined = asRecord(value['work']);
+  const approvals: Object[] | undefined = work !== undefined ? asArray(work['approvals']) : undefined;
+  if (approvals !== undefined) {
+    for (const item of approvals) {
+      const row: Record<string, Object> | undefined = asRecord(item);
+      if (row === undefined) {
+        continue;
+      }
+      const one: BotApprovalRow = new BotApprovalRow();
+      one.id = jsonStr(row, 'id', '');
+      one.sessionId = jsonStr(row, 'sessionId', '');
+      one.botId = jsonStr(row, 'botId', '');
+      one.roomId = jsonStr(row, 'roomId', '');
+      one.tool = jsonStr(row, 'tool', '');
+      one.reason = jsonStr(row, 'reason', '');
+      one.at = jsonNum(row, 'at', 0);
+      team.approvals.push(one);
+    }
+  }
+  // 提问：state.questions 是 sessionId → { id, question, options }
+  const questions: Record<string, Object> | undefined = asRecord(value['questions']);
+  if (questions !== undefined) {
+    for (const key of Object.keys(questions)) {
+      const row: Record<string, Object> | undefined = asRecord(questions[key]);
+      if (row === undefined) {
+        continue;
+      }
+      const one: BotQuestionRow = new BotQuestionRow();
+      one.sessionId = key;
+      one.id = jsonStr(row, 'id', '');
+      one.question = jsonStr(row, 'question', jsonStr(row, 'text', ''));
+      const options: Object[] | undefined = asArray(row['options']);
+      if (options !== undefined) {
+        for (const option of options) {
+          if (typeof option === 'string') {
+            one.options.push(option as string);
+          } else {
+            const obj: Record<string, Object> | undefined = asRecord(option);
+            if (obj !== undefined) {
+              one.options.push(jsonStr(obj, 'label', jsonStr(obj, 'value', '')));
+            }
+          }
+        }
+      }
+      team.questions.push(one);
+    }
+  }
+  // 交互卡片：state.views 是 sessionId → { id, view }
+  const views: Record<string, Object> | undefined = asRecord(value['views']);
+  if (views !== undefined) {
+    for (const key of Object.keys(views)) {
+      const entry: Record<string, Object> | undefined = asRecord(views[key]);
+      if (entry === undefined) {
+        continue;
+      }
+      const card: Record<string, Object> | undefined = asRecord(entry['view']);
+      const one: BotViewRow = new BotViewRow();
+      one.sessionId = key;
+      one.id = jsonStr(entry, 'id', '');
+      if (card !== undefined) {
+        one.title = jsonStr(card, 'title', jsonStr(card, 'heading', ''));
+        one.text = jsonStr(card, 'text', jsonStr(card, 'body', ''));
+        const actions: Object[] | undefined = asArray(card['options']);
+        const buttons: Object[] | undefined = actions !== undefined ? actions : asArray(card['actions']);
+        if (buttons !== undefined) {
+          for (const button of buttons) {
+            const obj: Record<string, Object> | undefined = asRecord(button);
+            if (obj !== undefined) {
+              one.options.push(jsonStr(obj, 'label', jsonStr(obj, 'value', '')));
+            } else if (typeof button === 'string') {
+              one.options.push(button as string);
+            }
+          }
+        }
+      }
+      team.views.push(one);
+    }
+  }
   const tasks: Object[] | undefined = asArray(value['tasks']);
   if (tasks !== undefined) {
     for (const item of tasks) {
@@ -373,6 +484,33 @@ export function parseBotRows(value: Record<string, Object>): BotRow[] {
     }
     row.imageCount = jsonNum(raw, 'images', row.imageRefs.length);
     out.push(row);
+  }
+  return out;
+}
+
+/** `notices` → 提醒列表（新→旧看调用方）。 */
+export function parseBotNotices(value: Record<string, Object>): BotNotice[] {
+  const list: Object[] | undefined = asArray(value['notices']);
+  const out: BotNotice[] = [];
+  if (list === undefined) {
+    return out;
+  }
+  for (const item of list) {
+    const raw: Record<string, Object> | undefined = asRecord(item);
+    if (raw === undefined) {
+      continue;
+    }
+    const one: BotNotice = new BotNotice();
+    one.seq = jsonNum(raw, 'seq', 0);
+    one.kind = jsonStr(raw, 'kind', '');
+    one.botId = jsonStr(raw, 'botId', '');
+    one.name = jsonStr(raw, 'name', '');
+    one.roomId = jsonStr(raw, 'roomId', '');
+    one.title = jsonStr(raw, 'title', '');
+    one.sessionId = jsonStr(raw, 'sessionId', '');
+    one.text = jsonStr(raw, 'text', '');
+    one.time = jsonNum(raw, 'time', 0);
+    out.push(one);
   }
   return out;
 }

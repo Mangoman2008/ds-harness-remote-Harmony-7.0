@@ -451,6 +451,16 @@ function buildEnglish(): Map<string, string> {
   map.set('），请手动填写', '), please fill it in manually');
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
+  map.set('收件箱', 'Inbox');
+  map.set('队伍', 'Team');
+  map.set('暂时没有新的提醒', 'No new notices');
+  map.set('需要批准', 'Approval needed');
+  map.set('允许一次', 'Allow once');
+  map.set('拒绝', 'Reject');
+  map.set('主机在等你回答', 'The host is waiting for your answer');
+  map.set('卡片', 'Card');
+  map.set('运行中', 'Running');
+  map.set(' 个任务', ' tasks');
   map.set('加载更早', 'Load earlier');
   map.set('发送失败：', 'Send failed: ');
   map.set('未命名', 'Untitled');

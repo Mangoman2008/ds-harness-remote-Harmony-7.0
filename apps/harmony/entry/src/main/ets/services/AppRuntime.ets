@@ -16,7 +16,8 @@ import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/H
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
-import { BotApi, BotRow, BotTeam, parseBotRows } from '../net/BotApi';
+import { BotApi, BotApprovalRow, BotNotice, BotQuestionRow, BotRow, BotTeam, BotViewRow,
+  parseBotNotices, parseBotRows } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
@@ -831,6 +832,7 @@ export class AppRuntime {
     this.botLoading = true;
     this.notify();
     try {
+      await this.refreshBotTeam();
       await this.loadBotPage(false);
       this.startBotPolling();
     } catch (error) {
@@ -931,6 +933,110 @@ export class AppRuntime {
     }
   }
 
+  /** 收件箱：错过的提醒（谁说了话、哪张卡在等人）。 */
+  botNotices: BotNotice[] = [];
+  botInboxOpen: boolean = false;
+
+  async loadBotInbox(): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      const value: Record<string, Object> = await api.notices(0, 0);
+      this.botNotices = parseBotNotices(value).reverse();
+      this.notify();
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 当前会话里等我处理的：审批、提问、交互卡片。 */
+  botSessionApprovals(): BotApprovalRow[] {
+    const out: BotApprovalRow[] = [];
+    for (const row of this.botTeam.approvals) {
+      if (row.sessionId === this.botTargetSession) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  botSessionQuestions(): BotQuestionRow[] {
+    const out: BotQuestionRow[] = [];
+    for (const row of this.botTeam.questions) {
+      if (row.sessionId === this.botTargetSession) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  botSessionViews(): BotViewRow[] {
+    const out: BotViewRow[] = [];
+    for (const row of this.botTeam.views) {
+      if (row.sessionId === this.botTargetSession) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  /** 批准/拒绝一条审批。 */
+  async answerBotApproval(id: string, allow: boolean): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      await api.answerApproval(id, allow ? 'allow' : 'reject');
+      LinkLog.write('bot', '审批 ' + (allow ? '允许' : '拒绝') + ' id=' + id.slice(0, 8));
+      await this.refreshBotTeam();
+      await this.loadBotPage(false);
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 回答一个提问。 */
+  async answerBotQuestion(sessionId: string, questionId: string, answer: string): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      await api.answerQuestion(sessionId, questionId, answer);
+      await this.refreshBotTeam();
+      await this.loadBotPage(false);
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 交互卡片的选择/确认。 */
+  async replyBotView(sessionId: string, viewId: string, action: string): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      await api.viewReply(sessionId, viewId, action, null);
+      await this.refreshBotTeam();
+      await this.loadBotPage(false);
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 跑着的活（任务胶囊用）。 */
+  botTaskCount(): number {
+    return this.botTeam.tasks.length;
+  }
+
   /** 关掉会话并停止轮询。 */
   closeBotTarget(): void {
     this.stopBotPolling();
@@ -961,7 +1067,9 @@ export class AppRuntime {
         return;
       }
       this.botPollBusy = true;
-      this.loadBotPage(false).catch(() => undefined).finally(() => {
+      this.refreshBotTeam().catch(() => undefined).then(() => {
+        return this.loadBotPage(false);
+      }).catch(() => undefined).finally(() => {
         this.botPollBusy = false;
       });
     }, 2000);

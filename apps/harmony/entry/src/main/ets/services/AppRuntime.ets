@@ -17,7 +17,7 @@ import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
 import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotTeam, BotViewRow,
-  parseBotNotices, parseBotRows } from '../net/BotApi';
+  parseBotNotices, parseBotRows, parseBotTeam } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
@@ -785,6 +785,9 @@ export class AppRuntime {
 
   // ——— DS-Bot（阶段一：目录 → 会话 → 收发 → 任务状态） ———
 
+  /** 最近一次 state 原文（设置页要用 providers/connectors/secrets/imStatus）。 */
+  private botStateRaw: Record<string, Object> = {};
+
   /** 队伍快照（机器人 / 群 / 待办 / 跑着的活）。 */
   botTeam: BotTeam = new BotTeam();
   /** 当前打开的是 `bot` 还是 `room`。 */
@@ -832,7 +835,8 @@ export class AppRuntime {
     if (api === undefined) {
       throw new Error('尚未连接主机');
     }
-    this.botTeam = await api.state();
+    this.botStateRaw = await api.call('state', null);
+    this.botTeam = parseBotTeam(this.botStateRaw);
     this.notify();
     this.ensureBotAvatars(this.botTeam.bots).catch(() => undefined);
   }
@@ -1018,6 +1022,89 @@ export class AppRuntime {
       }
     }
     this.notify();
+  }
+
+  /** 设置页：模型供应商 / 连接器 / 密钥名 / IM 状态（全部只读）。 */
+  botProviderRows(): string[] {
+    const rows: string[] = [];
+    const providers: Object[] | undefined = asArray(this.botStateRaw['models']);
+    if (providers !== undefined) {
+      for (const item of providers) {
+        const one: Record<string, Object> | undefined = asRecord(item);
+        if (one !== undefined) {
+          rows.push(jsonStr(one, 'ref', jsonStr(one, 'id', '?')));
+        }
+      }
+    }
+    return rows;
+  }
+
+  botConnectorRows(): string[] {
+    const rows: string[] = [];
+    const list: Record<string, Object> | undefined = asRecord(this.botStateRaw['connectors']);
+    if (list !== undefined) {
+      for (const key of Object.keys(list)) {
+        const one: Record<string, Object> | undefined = asRecord(list[key]);
+        const state: string = one === undefined ? '' : jsonStr(one, 'state', jsonStr(one, 'status', ''));
+        rows.push(key + (state.length > 0 ? ' · ' + state : ''));
+      }
+    }
+    return rows;
+  }
+
+  botSecretRows(): string[] {
+    const rows: string[] = [];
+    const list: Record<string, Object> | undefined = asRecord(this.botStateRaw['secrets']);
+    if (list !== undefined) {
+      for (const key of Object.keys(list)) {
+        rows.push(key);
+      }
+    }
+    return rows;
+  }
+
+  botImRows(): string[] {
+    const rows: string[] = [];
+    const list: Record<string, Object> | undefined = asRecord(this.botStateRaw['imStatus']);
+    if (list !== undefined) {
+      for (const key of Object.keys(list)) {
+        const one: Record<string, Object> | undefined = asRecord(list[key]);
+        const state: string = one === undefined ? '' : jsonStr(one, 'state', jsonStr(one, 'status', ''));
+        rows.push(key + (state.length > 0 ? ' · ' + state : ''));
+      }
+    }
+    return rows;
+  }
+
+  /** 某个 Bot 的记忆条目（只读展示）。 */
+  botMemory: string[] = [];
+
+  async loadBotMemory(): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined || (this.botTargetId.length === 0
+      && this.botTargetKind !== 'bot' && this.botTargetKind !== 'room')) {
+      return;
+    }
+    try {
+      const value: Record<string, Object> = await api.memoryView(
+        this.botTargetKind === 'bot' ? this.botTargetId : '',
+        this.botTargetKind === 'room' ? this.botTargetId : '');
+      const entries: Object[] | undefined = asArray(value['entries']);
+      const rows: string[] = [];
+      if (entries !== undefined) {
+        for (const item of entries) {
+          const one: Record<string, Object> | undefined = asRecord(item);
+          if (one !== undefined) {
+            rows.push(jsonStr(one, 'text', jsonStr(one, 'topic', '')));
+          }
+        }
+      }
+      this.botMemory = rows;
+      this.notify();
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
   }
 
   /** 收件箱：错过的提醒（谁说了话、哪张卡在等人）。 */

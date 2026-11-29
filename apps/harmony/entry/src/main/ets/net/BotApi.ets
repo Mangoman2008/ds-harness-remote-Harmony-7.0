@@ -260,6 +260,17 @@ export class BotApi {
     return await this.call('usage-summary', { 'botId': botId });
   }
 
+  /** 记忆（某个 Bot 或群）。 */
+  async memoryView(botId: string, roomId: string): Promise<Record<string, Object>> {
+    const payload: Record<string, Object> = {};
+    if (roomId.length > 0) {
+      payload['roomId'] = roomId;
+    } else {
+      payload['botId'] = botId;
+    }
+    return await this.call('memory-view', payload);
+  }
+
   async schedules(): Promise<Record<string, Object>> {
     return await this.call('schedules', null);
   }

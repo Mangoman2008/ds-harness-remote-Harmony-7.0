@@ -452,6 +452,13 @@ function buildEnglish(): Map<string, string> {
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
   map.set('图片加载中…', 'Loading image…');
+  map.set('DS-Bot 设置', 'DS-Bot settings');
+  map.set('模型供应商', 'Model providers');
+  map.set('连接器', 'Connectors');
+  map.set('IM 接入', 'IM connections');
+  map.set('密钥（只列名字）', 'Secrets (names only)');
+  map.set('记忆', 'Memory');
+  map.set('读取', 'Load');
   map.set('收件箱', 'Inbox');
   map.set('队伍', 'Team');
   map.set('暂时没有新的提醒', 'No new notices');

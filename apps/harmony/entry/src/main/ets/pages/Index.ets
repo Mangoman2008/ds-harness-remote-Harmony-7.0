@@ -439,6 +439,7 @@ struct Index {
   @State botsOpen: boolean = false;
   /** DS-Bot 会话页的输入框内容与滚动器。 */
   @State botInput: string = '';
+  @State botSettingsOpen: boolean = false;
   private botListScroller: Scroller = new Scroller();
   @State botsLoading: boolean = false;
   @State botsError: string = '';
@@ -3082,6 +3083,9 @@ struct Index {
       }
       if (this.botsOpen) {
         this.BotsOverlay()
+      }
+      if (this.botSettingsOpen) {
+        this.BotSettingsOverlay()
       }
       if (this.gitOpen) {
         this.GitOverlay()
@@ -10208,6 +10212,96 @@ struct Index {
 
   /** DS-Bot 目录：机器人/群组列表，只读。 */
   @Builder
+  /** DS-Bot 设置（只读）：模型供应商、连接器、密钥名、IM、当前 Bot 的记忆。 */
+  @Builder
+  BotSettingsOverlay() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Text(this.tr('DS-Bot 设置'))
+          .fontSize(this.fs(16))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal().text)
+        Blank()
+        Text(this.tr('收起'))
+          .fontSize(this.fs(13))
+          .fontColor('#22D3EE')
+          .padding({ left: 8 })
+          .onClick(() => {
+            this.botSettingsOpen = false;
+          })
+      }
+      .width('100%')
+
+      Scroll() {
+        Column({ space: 12 }) {
+          this.BotSettingsSection(this.tr('模型供应商'), this.runtime.botProviderRows())
+          this.BotSettingsSection(this.tr('连接器'), this.runtime.botConnectorRows())
+          this.BotSettingsSection(this.tr('IM 接入'), this.runtime.botImRows())
+          this.BotSettingsSection(this.tr('密钥（只列名字）'), this.runtime.botSecretRows())
+          if (this.runtime.botTargetId.length > 0) {
+            Row({ space: 8 }) {
+              Text(this.tr('记忆') + ' · ' + this.runtime.botTargetName)
+                .fontSize(this.fs(12))
+                .fontColor(this.pal().text2)
+                .layoutWeight(1)
+              Text(this.tr('读取'))
+                .fontSize(this.fs(11))
+                .fontColor('#22D3EE')
+                .onClick(() => {
+                  this.runtime.loadBotMemory().catch(() => undefined);
+                })
+            }
+            .width('100%')
+            this.BotSettingsSection('', this.runtime.botMemory)
+          }
+        }
+        .width('100%')
+        .padding({ bottom: 12 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Auto)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, top: 14, bottom: 18 })
+    .backgroundColor(this.pal().bg)
+  }
+
+  @Builder
+  BotSettingsSection(title: string, rows: string[]) {
+    Column({ space: 4 }) {
+      if (title.length > 0) {
+        Text(title)
+          .fontSize(this.fs(11))
+          .fontColor(this.pal().text3)
+          .width('100%')
+      }
+      if (rows.length === 0) {
+        Text('—')
+          .fontSize(this.fs(11))
+          .fontColor(this.pal().text3)
+          .width('100%')
+      } else {
+        ForEach(rows, (row: string) => {
+          Text(row)
+            .fontSize(this.fs(12))
+            .fontColor(this.pal().text)
+            .width('100%')
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }, (row: string) => title + ':' + row)
+      }
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.pal().card)
+    .borderRadius(10)
+    .border({ width: 1, color: this.pal().border })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   BotsOverlay() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -10249,6 +10343,15 @@ struct Index {
                 this.runtime.loadBotInbox().catch(() => undefined);
               }
               this.runtime.notify();
+            })
+        }
+        if (this.runtime.botTargetId.length === 0) {
+          Text(this.tr('设置'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              this.botSettingsOpen = true;
             })
         }
         Text(this.tr('刷新'))

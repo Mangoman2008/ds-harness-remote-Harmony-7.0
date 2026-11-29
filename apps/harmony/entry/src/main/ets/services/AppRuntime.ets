@@ -898,6 +898,9 @@ export class AppRuntime {
     } else {
       this.botRows = rows;
     }
+    LinkLog.write('bot', '页面 rows=' + rows.length + ' older=' + (older ? '1' : '0')
+      + (rows.length > 0 ? (' 首=' + rows[0].id.slice(0, 8) + ' 尾=' + rows[rows.length - 1].id.slice(0, 8)
+        + ' 尾文=' + rows[rows.length - 1].text.slice(0, 16)) : ''));
     this.notify();
     this.ensureBotImages(rows).catch(() => undefined);
   }

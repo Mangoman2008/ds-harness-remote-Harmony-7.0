@@ -444,6 +444,39 @@ struct Index {
   @State botsLoading: boolean = false;
   @State botsError: string = '';
   private bots: BotCatalogRow[] = [];
+  /**
+   * DS-Bot 会话状态镜像。
+   * AppRuntime 是普通 class，@Builder 里直接读它的字段不会让界面重建（ArkUI 只跟踪 @State），
+   * 之前点击目录行时运行时数据确实变了，但目录浮层一次都没重绘，看起来就是「点了没反应」。
+   * 这里把会话页要显示的状态全部镜像成 @State，由 syncFromRuntime → syncBotState 同步。
+   */
+  @State botTargetIdUi: string = '';
+  @State botTargetNameUi: string = '';
+  @State botRunningUi: boolean = false;
+  @State botSpeakingUi: string = '';
+  @State botSendingUi: boolean = false;
+  @State botErrorUi: string = '';
+  @State botHasMoreUi: boolean = false;
+  @State botSideOpenUi: boolean = false;
+  @State botSideBusyUi: boolean = false;
+  @State botInboxOpenUi: boolean = false;
+  @State botTaskCountUi: number = 0;
+  @State botRowsUi: BotRow[] = [];
+  @State botBotsUi: BotCardRow[] = [];
+  @State botRoomsUi: BotCardRow[] = [];
+  @State botNoticesUi: BotNotice[] = [];
+  @State botApprovalsUi: BotApprovalRow[] = [];
+  @State botQuestionsUi: BotQuestionRow[] = [];
+  @State botViewsUi: BotViewRow[] = [];
+  @State botSidePairsUi: string[] = [];
+  @State botAvatarsUi: Record<string, string> = {};
+  @State botImagesUi: Record<string, string> = {};
+  /** 会话里最后一行的指纹：变了才需要把列表贴到底（翻旧页不贴）。 */
+  private botLastRowKey: string = '';
+  private botScrollTimer: number = -1;
+  private botApprovalIds: string[] = [];
+  private botQuestionIds: string[] = [];
+  private botViewIds: string[] = [];
   private windowChromeDark: boolean = false;
   private chromeApplied: boolean = false;
 
@@ -481,6 +514,10 @@ struct Index {
     if (this.petSleepTimer >= 0) {
       clearInterval(this.petSleepTimer);
       this.petSleepTimer = -1;
+    }
+    if (this.botScrollTimer >= 0) {
+      clearTimeout(this.botScrollTimer);
+      this.botScrollTimer = -1;
     }
     this.stopPetAnimation();
     if (this.maidTimer >= 0) {
@@ -907,6 +944,149 @@ struct Index {
         }, 100);
       }
     }
+    this.syncBotState();
+  }
+
+  /**
+   * 把 AppRuntime 里的 DS-Bot 状态搬进 @State。
+   * 只改真正变化的值：@State 数组每帧换新引用会把列表整段重建（滚动位置和输入焦点都会被抖掉）。
+   */
+  private syncBotState(): void {
+    const rt: AppRuntime = this.runtime;
+    if (this.botTargetIdUi !== rt.botTargetId) {
+      this.botTargetIdUi = rt.botTargetId;
+      // 换了会话/退回目录：清掉贴底指纹，下次进会话要重新贴到底
+      this.botLastRowKey = '';
+    }
+    if (this.botTargetNameUi !== rt.botTargetName) {
+      this.botTargetNameUi = rt.botTargetName;
+    }
+    if (this.botRunningUi !== rt.botRunning) {
+      this.botRunningUi = rt.botRunning;
+    }
+    if (this.botSpeakingUi !== rt.botSpeaking) {
+      this.botSpeakingUi = rt.botSpeaking;
+    }
+    if (this.botSendingUi !== rt.botSending) {
+      this.botSendingUi = rt.botSending;
+    }
+    if (this.botErrorUi !== rt.botError) {
+      this.botErrorUi = rt.botError;
+    }
+    if (this.botHasMoreUi !== rt.botHasMore) {
+      this.botHasMoreUi = rt.botHasMore;
+    }
+    if (this.botSideOpenUi !== rt.sideOpen) {
+      this.botSideOpenUi = rt.sideOpen;
+    }
+    if (this.botSideBusyUi !== rt.sideBusy) {
+      this.botSideBusyUi = rt.sideBusy;
+    }
+    if (this.botInboxOpenUi !== rt.botInboxOpen) {
+      this.botInboxOpenUi = rt.botInboxOpen;
+    }
+    const tasks: number = rt.botTaskCount();
+    if (this.botTaskCountUi !== tasks) {
+      this.botTaskCountUi = tasks;
+    }
+    if (this.botRowsUi !== rt.botRows) {
+      this.botRowsUi = rt.botRows.slice();
+      // 只在「最后一行变了」时贴底：往更早翻页是把行插到前面，那种不该把视图拽回底部
+      const last: BotRow | undefined = rt.botRows.length > 0 ? rt.botRows[rt.botRows.length - 1] : undefined;
+      const lastKey: string = last === undefined ? '' : last.id + ':' + last.text.length;
+      if (lastKey !== this.botLastRowKey) {
+        this.botLastRowKey = lastKey;
+        this.scheduleBotScrollToEnd();
+      }
+    }
+    if (this.botBotsUi !== rt.botTeam.bots) {
+      this.botBotsUi = rt.botTeam.bots.slice();
+    }
+    if (this.botRoomsUi !== rt.botTeam.rooms) {
+      this.botRoomsUi = rt.botTeam.rooms.slice();
+    }
+    if (this.botNoticesUi !== rt.botNotices) {
+      this.botNoticesUi = rt.botNotices.slice();
+    }
+    if (this.botSidePairsUi !== rt.sidePairs) {
+      this.botSidePairsUi = rt.sidePairs.slice();
+    }
+    if (this.botAvatarsUi !== rt.botAvatars) {
+      this.botAvatarsUi = rt.botAvatars;
+    }
+    if (this.botImagesUi !== rt.botImages) {
+      this.botImagesUi = rt.botImages;
+    }
+    // 审批/提问/卡片是从 botTeam 里按会话筛出来的，每次调用都新建数组 → 按内容判断有没有变
+    const approvals: BotApprovalRow[] = rt.botSessionApprovals();
+    const approvalIds: string[] = [];
+    for (const row of approvals) {
+      approvalIds.push(row.id + '|' + row.tool + '|' + row.reason.length);
+    }
+    if (!this.sameStrings(this.botApprovalIds, approvalIds)) {
+      this.botApprovalIds = approvalIds;
+      this.botApprovalsUi = approvals;
+    }
+    const questions: BotQuestionRow[] = rt.botSessionQuestions();
+    const questionIds: string[] = [];
+    for (const row of questions) {
+      questionIds.push(row.id + '|' + row.options.length + '|' + row.question.length);
+    }
+    if (!this.sameStrings(this.botQuestionIds, questionIds)) {
+      this.botQuestionIds = questionIds;
+      this.botQuestionsUi = questions;
+    }
+    const views: BotViewRow[] = rt.botSessionViews();
+    const viewIds: string[] = [];
+    for (const row of views) {
+      viewIds.push(row.id + '|' + row.actions.length + '|' + row.title);
+    }
+    if (!this.sameStrings(this.botViewIds, viewIds)) {
+      this.botViewIds = viewIds;
+      this.botViewsUi = views;
+    }
+  }
+
+  /**
+   * 新消息落地后贴到列表底部。
+   * 一次性 scrollEdge 常常在新行还没排版时执行（测出来停在倒数第二行），
+   * 所以延后一帧再补一次；连续到达的消息合并成一次，不会互相打断。
+   */
+  private scheduleBotScrollToEnd(): void {
+    if (!this.botsOpen || this.botTargetIdUi.length === 0) {
+      return;
+    }
+    if (this.botScrollTimer >= 0) {
+      clearTimeout(this.botScrollTimer);
+    }
+    this.botScrollTimer = setTimeout(() => {
+      this.botScrollTimer = -1;
+      try {
+        this.botListScroller.scrollEdge(Edge.Bottom);
+      } catch (error) {
+        // 列表还没挂载（刚关掉会话）时忽略
+      }
+      // 排版完成后再补一次，否则偶尔停在倒数第二行
+      setTimeout(() => {
+        try {
+          this.botListScroller.scrollEdge(Edge.Bottom);
+        } catch (error) {
+          // 同上
+        }
+      }, 220);
+    }, 90);
+  }
+
+  private sameStrings(a: string[], b: string[]): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private scrollChatToBottom(): void {
@@ -10305,7 +10485,7 @@ struct Index {
   BotsOverlay() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        if (this.runtime.botTargetId.length > 0) {
+        if (this.botTargetIdUi.length > 0) {
           Text('‹')
             .fontSize(this.fs(18))
             .fontColor('#22D3EE')
@@ -10314,24 +10494,26 @@ struct Index {
               this.runtime.closeBotTarget();
             })
         }
-        Text(this.runtime.botTargetId.length > 0 ? this.runtime.botTargetName : this.tr('DS-Bot'))
+        Text(this.botTargetIdUi.length > 0 ? this.botTargetNameUi : this.tr('DS-Bot'))
           .fontSize(this.fs(16))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal().text)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        if (this.runtime.botTargetId.length > 0) {
+        if (this.botTargetIdUi.length > 0) {
           Text(this.tr('旁问'))
             .fontSize(this.fs(12))
-            .fontColor(this.runtime.sideOpen ? '#34D399' : '#22D3EE')
+            .fontColor(this.botSideOpenUi ? '#34D399' : '#22D3EE')
             .padding({ left: 8 })
             .onClick(() => {
+              // 真值放在运行时里（会话关闭/切换时会清），界面读镜像
               this.runtime.sideOpen = !this.runtime.sideOpen;
+              this.botSideOpenUi = this.runtime.sideOpen;
               this.runtime.notify();
             })
         }
-        if (this.runtime.botTargetId.length > 0 && this.runtime.botRunning) {
+        if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
             .fontSize(this.fs(12))
             .fontColor('#F85749')
@@ -10369,7 +10551,7 @@ struct Index {
           .fontColor('#22D3EE')
           .padding({ left: 8 })
           .onClick(() => {
-            if (this.runtime.botTargetId.length > 0) {
+            if (this.botTargetIdUi.length > 0) {
               this.runtime.loadBotPage(false).catch(() => undefined);
             } else {
               this.openBotsOverlay();
@@ -10386,8 +10568,8 @@ struct Index {
       }
       .width('100%')
 
-      if (this.runtime.botTargetId.length === 0) {
-        if (this.runtime.botInboxOpen) {
+      if (this.botTargetIdUi.length === 0) {
+        if (this.botInboxOpenUi) {
           this.BotInboxList()
         } else {
           this.BotTeamList()
@@ -10405,14 +10587,14 @@ struct Index {
   /** 收件箱：错过的提醒，点一条能跳回对应的 Bot / 群。 */
   @Builder
   BotInboxList() {
-    if (this.runtime.botNotices.length === 0) {
+    if (this.botNoticesUi.length === 0) {
       Text(this.tr('暂时没有新的提醒'))
         .fontSize(this.fs(12))
         .fontColor(this.pal().text3)
         .width('100%')
     } else {
       List({ space: 6 }) {
-        ForEach(this.runtime.botNotices, (notice: BotNotice) => {
+        ForEach(this.botNoticesUi, (notice: BotNotice) => {
           ListItem() {
             Row({ space: 8 }) {
               Text(notice.kind === 'approval' ? '!' : (notice.kind === 'question' ? '?' : '·'))
@@ -10471,24 +10653,34 @@ struct Index {
         .fontSize(this.fs(12))
         .fontColor('#F5A623')
         .width('100%')
-    } else if (this.runtime.botTeam.bots.length === 0 && this.runtime.botTeam.rooms.length === 0) {
+    } else if (this.botBotsUi.length === 0 && this.botRoomsUi.length === 0) {
       Text(this.tr('主机上没有机器人或群组（要先在主机装 ds-bot 并建 Bot）'))
         .fontSize(this.fs(12))
         .fontColor(this.pal().text3)
         .width('100%')
     } else {
       List({ space: 8 }) {
-        ForEach(this.runtime.botTeam.bots, (bot: BotCardRow) => {
+        ForEach(this.botBotsUi, (bot: BotCardRow) => {
           ListItem() {
             this.BotTeamRow('机', bot.title, bot.text, true, () => {
-              this.runtime.openBotTarget('bot', bot.id, bot.title, bot.sessionId).catch(() => undefined);
+              LinkLog.write('bot', '点击目录行 bot=' + bot.id);
+              this.runtime.openBotTarget('bot', bot.id, bot.title, bot.sessionId)
+                .then(() => {
+                  this.scheduleBotScrollToEnd();
+                })
+                .catch(() => undefined);
             })
           }
         }, (bot: BotCardRow) => 'bot:' + bot.id)
-        ForEach(this.runtime.botTeam.rooms, (room: BotCardRow) => {
+        ForEach(this.botRoomsUi, (room: BotCardRow) => {
           ListItem() {
             this.BotTeamRow('群', room.title, room.text, true, () => {
-              this.runtime.openBotTarget('room', room.id, room.title, room.sessionId).catch(() => undefined);
+              LinkLog.write('bot', '点击目录行 room=' + room.id);
+              this.runtime.openBotTarget('room', room.id, room.title, room.sessionId)
+                .then(() => {
+                  this.scheduleBotScrollToEnd();
+                })
+                .catch(() => undefined);
             })
           }
         }, (room: BotCardRow) => 'room:' + room.id)
@@ -10545,15 +10737,17 @@ struct Index {
   /** 一个 Bot 私聊 / 群聊的会话页。 */
   @Builder
   BotConversation() {
-    if (this.runtime.botError.length > 0) {
-      Text(this.runtime.botError)
+    if (this.botErrorUi.length > 0) {
+      Text(this.botErrorUi)
         .fontSize(this.fs(11))
         .fontColor('#F85749')
         .width('100%')
         .maxLines(2)
     }
-    List({ space: 8 }) {
-      if (this.runtime.botHasMore) {
+    // 必须把 scroller 绑上来：之前只声明了 botListScroller 却没交给 List，
+    // scrollEdge 一直是空转，所以发完消息/进会话都停在旧位置，看不到最新回复。
+    List({ space: 8, scroller: this.botListScroller }) {
+      if (this.botHasMoreUi) {
         ListItem() {
           Text(this.tr('加载更早'))
             .fontSize(this.fs(12))
@@ -10566,11 +10760,14 @@ struct Index {
             })
         }
       }
-      ForEach(this.runtime.botRows, (row: BotRow) => {
+      ForEach(this.botRowsUi, (row: BotRow) => {
         ListItem() {
           this.BotRowView(row)
         }
-      }, (row: BotRow) => row.id + ':' + row.text.length + ':' + (row.live ? 'l' : ''))
+      // key 里必须带上时间/正文：主机给的行 id 常常是空串，只按「长度」做 key
+      // 会让两条长度相同的消息撞 key，ForEach 直接把后一条丢掉（表现为「最新回复不显示」）。
+      }, (row: BotRow) => row.id + '|' + row.time + '|' + row.text.length + '|'
+        + row.text.substring(0, 12) + (row.live ? '|l' : ''))
     }
     .layoutWeight(1)
     .width('100%')
@@ -10580,7 +10777,7 @@ struct Index {
     })
 
     // 旁问面板：不干扰主对话的一问一答
-    if (this.runtime.sideOpen) {
+    if (this.botSideOpenUi) {
       Column({ space: 6 }) {
         Text(this.tr('旁问（不进入对话历史）'))
           .fontSize(this.fs(11))
@@ -10588,7 +10785,7 @@ struct Index {
           .width('100%')
         Scroll() {
           Column({ space: 4 }) {
-            ForEach(this.runtime.sidePairs, (line: string) => {
+            ForEach(this.botSidePairsUi, (line: string) => {
               Text(line)
                 .fontSize(this.fs(12))
                 .fontColor(this.pal().text2)
@@ -10614,7 +10811,7 @@ struct Index {
             .onChange((value: string) => {
               this.runtime.sideInput = value;
             })
-          Text(this.runtime.sideBusy ? '…' : this.tr('提问'))
+          Text(this.botSideBusyUi ? '…' : this.tr('提问'))
             .fontSize(this.fs(12))
             .fontColor('#22D3EE')
             .padding({ left: 12, right: 12, top: 7, bottom: 7 })
@@ -10638,15 +10835,15 @@ struct Index {
       .border({ width: 1, color: this.pal().border })
     }
     // 任务胶囊：有活在跑时一条，显示数量与取消
-    if (this.runtime.botTaskCount() > 0 || this.runtime.botRunning) {
+    if (this.botTaskCountUi > 0 || this.botRunningUi) {
       Row({ space: 8 }) {
         LoadingProgress().width(12).height(12).color('#22D3EE')
-        Text(this.tr('运行中') + ' · ' + this.runtime.botTaskCount() + this.tr(' 个任务'))
+        Text(this.tr('运行中') + ' · ' + this.botTaskCountUi + this.tr(' 个任务'))
           .fontSize(this.fs(11))
           .fontColor('#22D3EE')
           .layoutWeight(1)
-        if (this.runtime.botSpeaking.length > 0) {
-          Text(this.runtime.botSpeaking)
+        if (this.botSpeakingUi.length > 0) {
+          Text(this.botSpeakingUi)
             .fontSize(this.fs(10))
             .fontColor(this.pal().text3)
             .maxLines(1)
@@ -10660,7 +10857,7 @@ struct Index {
       .borderRadius(10)
     }
     // 等我处理的：审批 / 提问 / 交互卡片
-    ForEach(this.runtime.botSessionApprovals(), (row: BotApprovalRow) => {
+    ForEach(this.botApprovalsUi, (row: BotApprovalRow) => {
       Column({ space: 6 }) {
         Text(this.tr('需要批准') + (row.tool.length > 0 ? ' · ' + row.tool : ''))
           .fontSize(this.fs(12))
@@ -10703,7 +10900,7 @@ struct Index {
       .border({ width: 1, color: 'rgba(248,87,73,0.35)' })
     }, (row: BotApprovalRow) => 'ap:' + row.id)
 
-    ForEach(this.runtime.botSessionQuestions(), (row: BotQuestionRow) => {
+    ForEach(this.botQuestionsUi, (row: BotQuestionRow) => {
       Column({ space: 6 }) {
         Text(row.question.length > 0 ? row.question : this.tr('主机在等你回答'))
           .fontSize(this.fs(12))
@@ -10733,7 +10930,7 @@ struct Index {
       .border({ width: 1, color: 'rgba(34,211,238,0.35)' })
     }, (row: BotQuestionRow) => 'q:' + row.id)
 
-    ForEach(this.runtime.botSessionViews(), (row: BotViewRow) => {
+    ForEach(this.botViewsUi, (row: BotViewRow) => {
       Column({ space: 6 }) {
         Text(row.title.length > 0 ? row.title : this.tr('卡片'))
           .fontSize(this.fs(12))
@@ -10771,9 +10968,9 @@ struct Index {
     }, (row: BotViewRow) => 'v:' + row.id)
 
     Row({ space: 8 }) {
-      TextInput({ text: this.botInput, placeholder: this.runtime.botRunning
+      TextInput({ text: this.botInput, placeholder: this.botRunningUi
         ? this.tr('这一轮在跑，可以先说下一句…')
-        : this.tr('对 ') + this.runtime.botTargetName + this.tr(' 说点什么') })
+        : this.tr('对 ') + this.botTargetNameUi + this.tr(' 说点什么') })
         .layoutWeight(1)
         .height(42)
         .fontSize(this.fs(13))
@@ -10789,9 +10986,9 @@ struct Index {
         .onSubmit(() => {
           this.sendBotInput();
         })
-      Text(this.runtime.botSending ? '…' : this.tr('发送'))
+      Text(this.botSendingUi ? '…' : this.tr('发送'))
         .fontSize(this.fs(13))
-        .fontColor(this.runtime.botSending ? this.pal().text3 : '#22D3EE')
+        .fontColor(this.botSendingUi ? this.pal().text3 : '#22D3EE')
         .padding({ left: 14, right: 14, top: 9, bottom: 9 })
         .borderRadius(12)
         .backgroundColor('rgba(34,211,238,0.12)')
@@ -10818,14 +11015,14 @@ struct Index {
           if (row.imageRefs.length > 0) {
             Column({ space: 4 }) {
               ForEach(row.imageRefs, (ref: string) => {
-                if (this.runtime.botImages[ref] !== undefined) {
-                  Image(this.runtime.botImages[ref])
+                if (this.botImagesUi[ref] !== undefined) {
+                  Image(this.botImagesUi[ref])
                     .width(160)
                     .height(160)
                     .borderRadius(10)
                     .objectFit(ImageFit.Cover)
                     .onClick(() => {
-                      this.openPreview(this.runtime.botImages[ref]);
+                      this.openPreview(this.botImagesUi[ref]);
                     })
                 } else {
                   Row({ space: 6 }) {
@@ -10840,8 +11037,8 @@ struct Index {
           }
           if (row.kind !== 'user' && row.name.length > 0) {
             Row({ space: 6 }) {
-              if (this.runtime.botAvatars[row.botId] !== undefined) {
-                Image(this.runtime.botAvatars[row.botId])
+              if (this.botAvatarsUi[row.botId] !== undefined) {
+                Image(this.botAvatarsUi[row.botId])
                   .width(18)
                   .height(18)
                   .borderRadius(9)

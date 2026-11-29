@@ -465,7 +465,8 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       one.sessionId = key;
       one.id = jsonStr(entry, 'id', '');
       if (card !== undefined) {
-        one.title = jsonStr(card, 'title', jsonStr(card, 'heading', ''));
+        // 标题挂在 state.views[sessionId].title 上，view 树里一般没有；两处都看
+        one.title = jsonStr(entry, 'title', jsonStr(card, 'title', jsonStr(card, 'heading', '')));
         one.text = jsonStr(card, 'text', jsonStr(card, 'body', ''));
         // 主机给的是规范化 deep-view 树（stack/row/children…），交互控件是树里的
         // options / confirm / form / submit 节点，每个带 id；回填时必须用节点 id 当 action。

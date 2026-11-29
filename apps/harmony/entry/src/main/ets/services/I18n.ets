@@ -451,6 +451,7 @@ function buildEnglish(): Map<string, string> {
   map.set('），请手动填写', '), please fill it in manually');
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
+  map.set('图片加载中…', 'Loading image…');
   map.set('收件箱', 'Inbox');
   map.set('队伍', 'Team');
   map.set('暂时没有新的提醒', 'No new notices');

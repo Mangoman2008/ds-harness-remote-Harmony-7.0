@@ -10644,10 +10644,42 @@ struct Index {
     } else {
       Row() {
         Column({ space: 4 }) {
+          if (row.imageRefs.length > 0) {
+            Column({ space: 4 }) {
+              ForEach(row.imageRefs, (ref: string) => {
+                if (this.runtime.botImages[ref] !== undefined) {
+                  Image(this.runtime.botImages[ref])
+                    .width(160)
+                    .height(160)
+                    .borderRadius(10)
+                    .objectFit(ImageFit.Cover)
+                    .onClick(() => {
+                      this.openPreview(this.runtime.botImages[ref]);
+                    })
+                } else {
+                  Row({ space: 6 }) {
+                    LoadingProgress().width(12).height(12).color('#22D3EE')
+                    Text(this.tr('图片加载中…'))
+                      .fontSize(this.fs(10))
+                      .fontColor(this.pal().text3)
+                  }
+                }
+              }, (ref: string) => 'img:' + ref)
+            }
+          }
           if (row.kind !== 'user' && row.name.length > 0) {
-            Text(row.name)
-              .fontSize(this.fs(10))
-              .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
+            Row({ space: 6 }) {
+              if (this.runtime.botAvatars[row.botId] !== undefined) {
+                Image(this.runtime.botAvatars[row.botId])
+                  .width(18)
+                  .height(18)
+                  .borderRadius(9)
+                  .objectFit(ImageFit.Cover)
+              }
+              Text(row.name)
+                .fontSize(this.fs(10))
+                .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
+            }
           }
           Text(row.text)
             .fontSize(this.fs(14))

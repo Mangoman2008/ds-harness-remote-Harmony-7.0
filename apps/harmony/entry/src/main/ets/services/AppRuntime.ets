@@ -16,7 +16,7 @@ import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/H
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
-import { BotApi, BotApprovalRow, BotNotice, BotQuestionRow, BotRow, BotTeam, BotViewRow,
+import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotTeam, BotViewRow,
   parseBotNotices, parseBotRows } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
@@ -804,6 +804,23 @@ export class AppRuntime {
   private botPollTimer: number = -1;
   private botPollBusy: boolean = false;
 
+  /** 连上主机后跑一次 DS-Bot 自检（排查「目录空/报错」时用；正常不打扰用户）。 */
+  private botProbeDone: boolean = false;
+
+  private probeBotTeam(): void {
+    if (this.botProbeDone) {
+      return;
+    }
+    this.botProbeDone = true;
+    this.botClient()?.state().then((team: BotTeam) => {
+      LinkLog.write('bot', '自检 bots=' + team.bots.length + ' rooms=' + team.rooms.length
+        + ' approvals=' + team.approvals.length + ' questions=' + team.questions.length
+        + ' views=' + team.views.length + ' tasks=' + team.tasks.length);
+    }).catch((error: Object) => {
+      LinkLog.write('bot', '自检失败 ' + errorMessage(error));
+    });
+  }
+
   private botClient(): BotApi | undefined {
     const core: RemoteClientCore | undefined = this.core;
     return core === undefined ? undefined : new BotApi(core);
@@ -817,6 +834,7 @@ export class AppRuntime {
     }
     this.botTeam = await api.state();
     this.notify();
+    this.ensureBotAvatars(this.botTeam.bots).catch(() => undefined);
   }
 
   /** 打开一个 Bot 私聊或群聊，并加载最新一页。 */
@@ -877,6 +895,7 @@ export class AppRuntime {
       this.botRows = rows;
     }
     this.notify();
+    this.ensureBotImages(rows).catch(() => undefined);
   }
 
   /** 发一条消息（图片先 stage 再发）。 */
@@ -931,6 +950,74 @@ export class AppRuntime {
       this.botError = errorMessage(error);
       this.notify();
     }
+  }
+
+  /** Bot 头像（botId → data URL）与聊天图片（attachmentId → data URL）。 */
+  botAvatars: Record<string, string> = {};
+  botImages: Record<string, string> = {};
+
+  /** 拉缺的头像（最多一次补 8 个，别把连接打满）。 */
+  async ensureBotAvatars(bots: BotCardRow[]): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    let fetched: number = 0;
+    for (const bot of bots) {
+      if (fetched >= 8 || bot.id.length === 0 || this.botAvatars[bot.id] !== undefined) {
+        continue;
+      }
+      fetched += 1;
+      try {
+        const value: Record<string, Object> = await api.avatar(bot.id);
+        const image: string = jsonStr(value, 'image', '');
+        if (image.length > 0) {
+          const next: Record<string, string> = {};
+          for (const key of Object.keys(this.botAvatars)) {
+            next[key] = this.botAvatars[key];
+          }
+          next[bot.id] = image;
+          this.botAvatars = next;
+        }
+      } catch (error) {
+        // 没有头像就当没有，不弹错
+      }
+    }
+    this.notify();
+  }
+
+  /** 拉聊天里缺的图片缩略图（一次最多 6 张）。 */
+  async ensureBotImages(rows: BotRow[]): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    let fetched: number = 0;
+    for (const row of rows) {
+      for (const ref of row.imageRefs) {
+        if (fetched >= 6 || ref.length === 0 || this.botImages[ref] !== undefined) {
+          continue;
+        }
+        fetched += 1;
+        try {
+          const value: Record<string, Object> = await api.image(row.id.length > 0
+            ? this.botTargetSession : this.botTargetSession, ref, true);
+          const data: string = jsonStr(value, 'data', '');
+          const mime: string = jsonStr(value, 'mime', 'image/jpeg');
+          if (data.length > 0) {
+            const next: Record<string, string> = {};
+            for (const key of Object.keys(this.botImages)) {
+              next[key] = this.botImages[key];
+            }
+            next[ref] = 'data:' + mime + ';base64,' + data;
+            this.botImages = next;
+          }
+        } catch (error) {
+          // 取不到就留空
+        }
+      }
+    }
+    this.notify();
   }
 
   /** 收件箱：错过的提醒（谁说了话、哪张卡在等人）。 */
@@ -1461,6 +1548,7 @@ export class AppRuntime {
       // 连着主机时申请长时任务：熄屏/后台不再被系统冻结，心跳与直连都活着
       // 手机还会顺手把「胶囊」要轮播的几行字交给保活模块（PC 不启用）
       KeepAlive.setCapsuleProvider((): string[] => this.capsuleLines());
+      this.probeBotTeam();
       KeepAlive.start().catch(() => undefined);
       // 精简历史：主机侧把历史工具参数/输出转摘要（remote.history.configure）
       this.applyCompactHistory().catch(() => undefined);

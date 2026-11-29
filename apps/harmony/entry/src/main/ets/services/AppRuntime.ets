@@ -1820,11 +1820,34 @@ export class AppRuntime {
     return bytes.buffer as ArrayBuffer;
   }
 
+  /** 预览用的文件读取上限（分块读，主机单块 2 MiB 不再限制我们）。 */
+  static readonly FILE_PREVIEW_LIMIT: number = 64 * 1024 * 1024;
+  /** 分块读取进度 0..1（-1 表示没在读）。 */
+  fileReadProgress: number = -1;
+
+  /**
+   * 读主机文件的完整字节：走分块读取，大文件也能预览。
+   * 超过上限直接报错，不把手机内存耗光。
+   */
   async readFileBuffer(path: string): Promise<ArrayBuffer> {
-    const base64: string = await this.readImageBase64(path);
-    const helper: util.Base64Helper = new util.Base64Helper();
-    const bytes: Uint8Array = helper.decodeSync(base64);
-    return bytes.buffer as ArrayBuffer;
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const sessionId: string = this.currentSessionId;
+    if (harness === undefined || sessionId.length === 0) {
+      throw new Error('还没连上会话');
+    }
+    this.fileReadProgress = 0;
+    this.notify();
+    try {
+      const bytes: Uint8Array = await harness.readFileBytesChunked(sessionId, path,
+        AppRuntime.FILE_PREVIEW_LIMIT, (done: number, total: number) => {
+          this.fileReadProgress = total > 0 ? done / total : 0;
+          this.notify();
+        });
+      return bytes.buffer as ArrayBuffer;
+    } finally {
+      this.fileReadProgress = -1;
+      this.notify();
+    }
   }
 
   /** 预览主机上的文本文件：走 workspaceFiles/readBytes，base64 解码成 UTF-8。 */
@@ -1835,15 +1858,10 @@ export class AppRuntime {
     this.filePreviewLoading = true;
     this.notify();
     try {
-      const base64: string = await this.readImageBase64(path);
-      if (base64.length === 0) {
-        this.filePreviewError = '主机返回了空内容';
-        this.filePreviewLoading = false;
-        this.notify();
-        return;
-      }
-      const helper: util.Base64Helper = new util.Base64Helper();
-      const bytes: Uint8Array = helper.decodeSync(base64);
+      // 文本预览也走分块读：日志/长文本动辄几 MB，整块读会被主机 2 MiB 上限挡掉
+      const bytes: Uint8Array = await this.readFileBuffer(path).then((buffer: ArrayBuffer) => {
+        return new Uint8Array(buffer);
+      });
       // 二进制文件会解出大量 NUL，直接给个提示，别把乱码糊到屏幕上
       let nulCount: number = 0;
       const probe: number = Math.min(bytes.length, 4096);

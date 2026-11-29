@@ -2,6 +2,7 @@ import { RemoteClientCore } from './RemoteClientCore';
 import { logInfo, logWarn, logError } from '../util/Log';
 import { RemoteGateway, RemoteGatewayError, RemoteGatewayStream, StreamHandler } from './RemoteGateway';
 import { jsonStr, jsonNum, asArray, asBool, asRecord } from '../protocol/Types';
+import { util } from '@kit.ArkTS';
 import { HostPluginBundle, readPluginInventory } from './PluginInventory';
 import { parsePluginSettings } from './PluginSettings';
 import { NetTrace } from '../util/NetTrace';
@@ -731,6 +732,72 @@ export class HarnessAlphaClient {
     const data: string = root !== undefined ? jsonStr(root, 'data', '') : '';
     logInfo('workspaceFiles/readBytes ok bytes(base64)=' + data.length);
     return data;
+  }
+
+  /** 主机上某个文件多大（字节）；拿不到返回 0。 */
+  async workspaceFileSize(sessionId: string, path: string): Promise<number> {
+    try {
+      const value: Object = await this.callValue('workspaceFiles/stat', {
+        'workspaceFileScopeId': sessionId,
+        'path': path
+      });
+      const root: Record<string, Object> | undefined = asRecord(value);
+      return root === undefined ? 0 : jsonNum(root, 'size', 0);
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  /**
+   * 分块读一个大文件（超过主机单次 2 MiB 上限也能读）。
+   *
+   * 主机 `workspaceFiles/readBytes` 每次最多 2 MiB，所以按块发 range 请求、
+   * 每块单独 base64 传回来，客户端解码后拼成完整字节。
+   * onProgress(已读字节, 总字节) 用来在界面上显示进度。
+   */
+  async readFileBytesChunked(sessionId: string, path: string, maxBytes: number,
+    onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
+    const size: number = await this.workspaceFileSize(sessionId, path);
+    if (size <= 0) {
+      throw new Error('读不到文件大小（主机没返回 stat）');
+    }
+    if (size > maxBytes) {
+      throw new Error('文件 ' + Math.round(size / 1024 / 1024) + ' MB，超过本机能预览的上限 '
+        + Math.round(maxBytes / 1024 / 1024) + ' MB');
+    }
+    const chunk: number = MAX_READ_BYTES - 1;
+    const out: Uint8Array = new Uint8Array(size);
+    const helper: util.Base64Helper = new util.Base64Helper();
+    let offset: number = 0;
+    while (offset < size) {
+      const length: number = Math.min(chunk, size - offset);
+      const options: Record<string, Object> = {};
+      const range: Record<string, Object> = { 'offset': offset, 'length': length };
+      options['range'] = range;
+      const args: Record<string, Object> = {
+        'workspaceFileScopeId': sessionId,
+        'path': path,
+        'options': options
+      };
+      const value: Object = await this.callValue('workspaceFiles/readBytes', args);
+      const root: Record<string, Object> | undefined = asRecord(value);
+      const data: string = root !== undefined ? jsonStr(root, 'data', '') : '';
+      if (data.length === 0) {
+        throw new Error('第 ' + (Math.floor(offset / chunk) + 1) + ' 块没读到数据');
+      }
+      const bytes: Uint8Array = helper.decodeSync(data);
+      if (bytes.length !== length) {
+        throw new Error('第 ' + (Math.floor(offset / chunk) + 1) + ' 块长度不对（'
+          + bytes.length + '/' + length + '）');
+      }
+      out.set(bytes, offset);
+      offset += length;
+      if (onProgress !== undefined) {
+        onProgress(offset, size);
+      }
+    }
+    logInfo('workspaceFiles readBytes chunked ok bytes=' + size);
+    return out;
   }
 
   /** 语音转文字：把手里的 WAV（base64）交给主机上的语音提供商。 */

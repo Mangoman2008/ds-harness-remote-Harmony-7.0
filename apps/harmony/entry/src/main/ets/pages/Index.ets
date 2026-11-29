@@ -9611,7 +9611,9 @@ struct Index {
               .width(16)
               .height(16)
               .color('#22D3EE')
-            Text(this.tr('读取中…'))
+            Text(this.runtime.fileReadProgress >= 0
+              ? this.tr('读取中…') + ' ' + Math.round(this.runtime.fileReadProgress * 100) + '%'
+              : this.tr('读取中…'))
               .fontSize(this.fs(12))
               .fontColor(this.pal().text2)
           }

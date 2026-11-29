@@ -10522,13 +10522,6 @@ struct Index {
             .onClick(() => {
               this.sendBotImages();
             })
-          Text(this.tr('文件'))
-            .fontSize(this.fs(12))
-            .fontColor('#22D3EE')
-            .padding({ left: 8 })
-            .onClick(() => {
-              this.openWorkspaceBrowser();
-            })
         }
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
@@ -11128,35 +11121,6 @@ struct Index {
         promptAction.showToast({ message: this.tr('发送失败：') + error.message });
       });
     }).catch(() => undefined);
-  }
-
-  /** 从 DS-Bot 面板进工作区文件浏览：直接复用现有文件浏览 + 文本预览（带「读取中… N%」）。 */
-  private openWorkspaceBrowser(): void {
-    let path: string = this.runtime.browsePath;
-    if (path.length === 0) {
-      // 会话的工作目录最接近「工作区根目录」
-      for (const session of this.runtime.sessions) {
-        if (session.sessionId === this.runtime.currentSessionId) {
-          path = session.cwd;
-          break;
-        }
-      }
-    }
-    if (path.length === 0) {
-      for (const workspace of this.runtime.workspaces) {
-        if (workspace.workspaceId === this.runtime.selectedWorkspaceId) {
-          path = workspace.path;
-          break;
-        }
-      }
-    }
-    if (path.length === 0 && this.runtime.workspaces.length > 0) {
-      path = this.runtime.workspaces[0].path;
-    }
-    this.showBrowser = true;
-    if (path.length > 0) {
-      this.runtime.browseDirectory(path).catch(() => undefined);
-    }
   }
 
   private sendBotInput(): void {

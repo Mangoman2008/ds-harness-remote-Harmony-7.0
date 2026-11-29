@@ -3231,9 +3231,6 @@ struct Index {
           .combine(TransitionEffect.opacity(0))
           .animation({ duration: 220, curve: Curve.Friction }))
       }
-      if (this.showBrowser) {
-        this.FileBrowserOverlay()
-      }
       if (this.showSessionPanel) {
         this.SessionPanelOverlay()
       }
@@ -3263,6 +3260,10 @@ struct Index {
       }
       if (this.botsOpen) {
         this.BotsOverlay()
+      }
+      // 文件浏览排在 DS-Bot 面板之后：面板里点「文件」要能压在面板上面（面板本身是最后挂的全屏层）
+      if (this.showBrowser) {
+        this.FileBrowserOverlay()
       }
       if (this.botSettingsOpen) {
         this.BotSettingsOverlay()
@@ -10513,6 +10514,22 @@ struct Index {
               this.runtime.notify();
             })
         }
+        if (this.botTargetIdUi.length > 0) {
+          Text(this.tr('图'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              this.sendBotImages();
+            })
+          Text(this.tr('文件'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              this.openWorkspaceBrowser();
+            })
+        }
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
             .fontSize(this.fs(12))
@@ -11090,6 +11107,55 @@ struct Index {
       }
       .width('100%')
       .justifyContent(row.kind === 'user' ? FlexAlign.End : FlexAlign.Start)
+    }
+  }
+
+  /**
+   * DS-Bot 会话里发图：复用主会话的图片选择器 + AppRuntime.sendBotMessage（内部走
+   * stage-image → send { images }），不另写一套上传。
+   */
+  private sendBotImages(): void {
+    if (this.runtime.botSending) {
+      return;
+    }
+    pickImages(6).then((picked: PickedImage[]) => {
+      if (picked.length === 0) {
+        return;
+      }
+      this.runtime.sendBotMessage('', picked).then(() => {
+        this.scheduleBotScrollToEnd();
+      }).catch((error: Error) => {
+        promptAction.showToast({ message: this.tr('发送失败：') + error.message });
+      });
+    }).catch(() => undefined);
+  }
+
+  /** 从 DS-Bot 面板进工作区文件浏览：直接复用现有文件浏览 + 文本预览（带「读取中… N%」）。 */
+  private openWorkspaceBrowser(): void {
+    let path: string = this.runtime.browsePath;
+    if (path.length === 0) {
+      // 会话的工作目录最接近「工作区根目录」
+      for (const session of this.runtime.sessions) {
+        if (session.sessionId === this.runtime.currentSessionId) {
+          path = session.cwd;
+          break;
+        }
+      }
+    }
+    if (path.length === 0) {
+      for (const workspace of this.runtime.workspaces) {
+        if (workspace.workspaceId === this.runtime.selectedWorkspaceId) {
+          path = workspace.path;
+          break;
+        }
+      }
+    }
+    if (path.length === 0 && this.runtime.workspaces.length > 0) {
+      path = this.runtime.workspaces[0].path;
+    }
+    this.showBrowser = true;
+    if (path.length > 0) {
+      this.runtime.browseDirectory(path).catch(() => undefined);
     }
   }
 

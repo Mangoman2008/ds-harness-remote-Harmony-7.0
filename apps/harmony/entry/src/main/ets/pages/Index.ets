@@ -10321,6 +10321,16 @@ struct Index {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+        if (this.runtime.botTargetId.length > 0) {
+          Text(this.tr('旁问'))
+            .fontSize(this.fs(12))
+            .fontColor(this.runtime.sideOpen ? '#34D399' : '#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              this.runtime.sideOpen = !this.runtime.sideOpen;
+              this.runtime.notify();
+            })
+        }
         if (this.runtime.botTargetId.length > 0 && this.runtime.botRunning) {
           Text(this.tr('停止'))
             .fontSize(this.fs(12))
@@ -10569,6 +10579,64 @@ struct Index {
       this.botListScroller.scrollEdge(Edge.Bottom);
     })
 
+    // 旁问面板：不干扰主对话的一问一答
+    if (this.runtime.sideOpen) {
+      Column({ space: 6 }) {
+        Text(this.tr('旁问（不进入对话历史）'))
+          .fontSize(this.fs(11))
+          .fontColor(this.pal().text3)
+          .width('100%')
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(this.runtime.sidePairs, (line: string) => {
+              Text(line)
+                .fontSize(this.fs(12))
+                .fontColor(this.pal().text2)
+                .width('100%')
+            }, (line: string) => 'side:' + line.length + ':' + line.substring(0, 24))
+          }
+          .width('100%')
+        }
+        .constraintSize({ maxHeight: 160 })
+        .width('100%')
+        .scrollBar(BarState.Auto)
+        Row({ space: 8 }) {
+          TextInput({ text: this.runtime.sideInput, placeholder: this.tr('旁问一句…') })
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(this.fs(12))
+            .backgroundColor(this.pal().inputBg)
+            .fontColor(this.pal().text)
+            .placeholderColor(this.pal().text3)
+            .borderRadius(10)
+            .border({ width: 1, color: this.pal().border })
+            .padding({ left: 10, right: 10 })
+            .onChange((value: string) => {
+              this.runtime.sideInput = value;
+            })
+          Text(this.runtime.sideBusy ? '…' : this.tr('提问'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .backgroundColor('rgba(34,211,238,0.12)')
+            .borderRadius(10)
+            .onClick(() => {
+              const text: string = this.runtime.sideInput.trim();
+              if (text.length === 0) {
+                return;
+              }
+              this.runtime.sideInput = '';
+              this.runtime.askSideChat(text).catch(() => undefined);
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(10)
+      .backgroundColor(this.pal().card)
+      .borderRadius(10)
+      .border({ width: 1, color: this.pal().border })
+    }
     // 任务胶囊：有活在跑时一条，显示数量与取消
     if (this.runtime.botTaskCount() > 0 || this.runtime.botRunning) {
       Row({ space: 8 }) {

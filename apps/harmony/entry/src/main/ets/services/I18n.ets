@@ -452,6 +452,10 @@ function buildEnglish(): Map<string, string> {
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
   map.set('图片加载中…', 'Loading image…');
+  map.set('旁问', 'Aside');
+  map.set('旁问（不进入对话历史）', 'Aside (not added to the chat history)');
+  map.set('旁问一句…', 'Ask an aside…');
+  map.set('提问', 'Ask');
   map.set('DS-Bot 设置', 'DS-Bot settings');
   map.set('模型供应商', 'Model providers');
   map.set('连接器', 'Connectors');

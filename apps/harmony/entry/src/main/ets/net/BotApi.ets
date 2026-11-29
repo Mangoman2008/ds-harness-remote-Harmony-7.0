@@ -243,7 +243,7 @@ export class BotApi {
     return await this.call('task-cancel', { 'taskId': taskId });
   }
 
-  /** 旁问（Side chat）。 */
+  /** 旁问（Side chat）：在主对话之外问一句，不影响会话历史。 */
   async sideAsk(sessionId: string, text: string): Promise<Record<string, Object>> {
     return await this.call('side-ask', { 'sessionId': sessionId, 'text': text });
   }

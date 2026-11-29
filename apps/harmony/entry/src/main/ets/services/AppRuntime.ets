@@ -1206,6 +1206,32 @@ export class AppRuntime {
     }
   }
 
+  /** 旁问：一条问、一条答（只留在本机面板里，不进会话历史）。 */
+  sideOpen: boolean = false;
+  sideInput: string = '';
+  sideBusy: boolean = false;
+  sidePairs: string[] = [];
+
+  async askSideChat(text: string): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined || text.length === 0 || this.sideBusy) {
+      return;
+    }
+    this.sideBusy = true;
+    this.sidePairs = this.sidePairs.concat(['我：' + text]);
+    this.notify();
+    try {
+      const value: Record<string, Object> = await api.sideAsk(this.botTargetSession, text);
+      const answer: string = jsonStr(value, 'text', jsonStr(value, 'answer', ''));
+      this.sidePairs = this.sidePairs.concat([answer.length > 0 ? answer : '（已提交）']);
+    } catch (error) {
+      this.sidePairs = this.sidePairs.concat(['（失败）' + errorMessage(error)]);
+    } finally {
+      this.sideBusy = false;
+      this.notify();
+    }
+  }
+
   /** 跑着的活（任务胶囊用）。 */
   botTaskCount(): number {
     return this.botTeam.tasks.length;

@@ -2303,7 +2303,7 @@ struct Index {
   }
 
   private headPad(): number {
-    return this.compactDock() ? 6 : 8;
+    return this.compactDock() ? 4 : 8;
   }
 
   private isWideLayout(): boolean {
@@ -9582,14 +9582,7 @@ struct Index {
       this.runtime.filePreviewError = '';
       this.runtime.notify();
       this.runtime.renderOfficePdfBuffer(path, this.runtime.browseScope).then((buffer: ArrayBuffer) => {
-        this.pdfController.loadDocumentFromMemory(buffer).then(() => {
-          this.runtime.filePreviewLoading = false;
-          this.runtime.notify();
-        }).catch((error: Error) => {
-          this.pdfError = error.message;
-          this.runtime.filePreviewLoading = false;
-          this.runtime.notify();
-        });
+        this.loadPdfIntoViewer(buffer);
       }).catch((error: Error) => {
         this.pdfError = this.tr('主机没能渲染这个文档：') + error.message;
         this.runtime.filePreviewLoading = false;
@@ -9602,19 +9595,46 @@ struct Index {
     this.runtime.filePreviewError = '';
     this.runtime.notify();
     this.runtime.readFileBuffer(path, this.runtime.browseScope).then((buffer: ArrayBuffer) => {
-      this.pdfController.loadDocumentFromMemory(buffer).then(() => {
-        this.runtime.filePreviewLoading = false;
-        this.runtime.notify();
-      }).catch((error: Error) => {
-        this.pdfError = error.message;
-        this.runtime.filePreviewLoading = false;
-        this.runtime.notify();
-      });
+      this.loadPdfIntoViewer(buffer);
     }).catch((error: Error) => {
       this.pdfError = error.message;
       this.runtime.filePreviewLoading = false;
       this.runtime.notify();
     });
+  }
+
+  /**
+   * 打开新 PDF 前必须先释放上一份：PDFKit 规定「后续调用前要先 releaseDocument」，
+   * 否则报 "The loaded document has not been freed."（任何 PDF 都打不开）。
+   */
+  private resetPdfDocument(): void {
+    try {
+      this.pdfController.releaseDocument();
+    } catch (error) {
+      // 还没有加载过文档时 release 会抛，忽略即可
+    }
+  }
+
+  /** 把 PDF 字节交给阅读器：先释放旧文档，失败时区分「渲染器占用」和「文件取不到」。 */
+  private loadPdfIntoViewer(buffer: ArrayBuffer): Promise<void> {
+    this.resetPdfDocument();
+    return this.pdfController.loadDocumentFromMemory(buffer).then(() => {
+      this.runtime.filePreviewLoading = false;
+      this.runtime.notify();
+    }).catch((error: Error) => {
+      const raw: string = error.message;
+      this.pdfError = raw.indexOf('freed') >= 0
+        ? this.tr('PDF 渲染器仍占用上一份文档（已尝试释放），请关掉预览重新打开')
+        : this.tr('PDF 打开失败：') + raw;
+      this.runtime.filePreviewLoading = false;
+      this.runtime.notify();
+    });
+  }
+
+  /** 关掉预览时把 PDF 文档也释放掉，别把内存和渲染器占着。 */
+  private closeFilePreview(): void {
+    this.filePreviewOpen = false;
+    this.resetPdfDocument();
   }
 
   private copyActionText(): void {
@@ -9911,7 +9931,7 @@ struct Index {
         .height('100%')
         .backgroundColor(this.dialogScrim())
         .onClick(() => {
-          this.filePreviewOpen = false;
+          this.closeFilePreview();
         })
       Column({ space: 8 }) {
         Row({ space: 10 }) {
@@ -9948,7 +9968,7 @@ struct Index {
             .backgroundColor(this.pal().chip)
             .borderRadius(9)
             .onClick(() => {
-              this.filePreviewOpen = false;
+              this.closeFilePreview();
             })
         }
         .width('100%')
@@ -9974,7 +9994,7 @@ struct Index {
                 .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                 .backgroundColor(this.pal().chip)
                 .borderRadius(9)
-                .onClick(() => { this.filePreviewOpen = false; })
+                .onClick(() => { this.closeFilePreview(); })
             }
           }
           .padding({ top: 12, bottom: 12 })

@@ -11577,12 +11577,15 @@ struct Index {
     if (text.length === 0) {
       // 连点两次发送：第一次已经把输入框清空、还在等主机回，第二次会落到这里。
       // 不给提示的话用户看到的就是「点了没反应」，所以这里也要说一声。
+      // 这行日志是「连点被拦」的唯一硬证据：toast 只有 2 秒且不一定进截图。
       if (this.runtime.botSending) {
+        LinkLog.write('bot', '连点发送被拦：正在发送上一条');
         promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
       }
       return;
     }
     if (this.runtime.botSending) {
+      LinkLog.write('bot', '连点发送被拦：正在发送上一条（还有 ' + text.length + ' 字未发）');
       promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
       return;
     }

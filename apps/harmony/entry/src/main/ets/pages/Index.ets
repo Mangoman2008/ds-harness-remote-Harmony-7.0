@@ -18,6 +18,7 @@ import { BotCatalogRow } from '../net/BotCatalog';
 import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
+import { ChatBubbleView, ChatDock, ChatMetrics } from './ChatKit';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
@@ -455,6 +456,8 @@ struct Index {
   @State botsOpen: boolean = false;
   /** DS-Bot 会话页的「图」菜单（拍照 / 相册 / 从其他设备取）。 */
   @State botImageMenuOpen: boolean = false;
+  /** 顶部「⋯」唤起的底部弹层（刷新/收起/旁问/工作区/上传/收件箱/设置都收在这里）。 */
+  @State botMoreOpen: boolean = false;
   /** 协同取到的图发给 DS-Bot 会话而不是主会话。 */
   /** 从哪个 Bot 会话发起的跨设备取图（空表示不是 Bot 发起的）。 */
   private collabForBotId: string = '';
@@ -2332,15 +2335,6 @@ struct Index {
     return isCompactWidth(this.breakpoint);
   }
 
-  /** DS-Bot 面板顶部一排入口的字号/间距：窄屏收一点，保证 6 个入口都能点到且不换行。 */
-  private headFs(): number {
-    return this.fs(this.compactDock() ? 11 : 12);
-  }
-
-  private headPad(): number {
-    return this.compactDock() ? 4 : 8;
-  }
-
   private isWideLayout(): boolean {
     return isExpandedWidth(this.breakpoint);
   }
@@ -3425,6 +3419,9 @@ struct Index {
       }
       if (this.botImageMenuOpen) {
         this.BotImageSheet()
+      }
+      if (this.botMoreOpen) {
+        this.BotMoreSheet()
       }
       // 文件浏览排在 DS-Bot 面板之后：面板里点「文件」要能压在面板上面（面板本身是最后挂的全屏层）
       if (this.showBrowser) {
@@ -10776,77 +10773,47 @@ struct Index {
   @Builder
   BotsOverlay() {
     Column({ space: 10 }) {
-      Row({ space: 10 }) {
-        if (this.botTargetIdUi.length > 0) {
+      // 顶部栏与主会话同构：左返回 / 中间标题 / 右侧更多（停止是唯一的例外，红色 pill 留在一级）
+      Row() {
+        Row() {
           Text('‹')
-            .fontSize(this.fs(18))
-            .fontColor('#22D3EE')
-            .padding({ left: 4, right: 8 })
-            .onClick(() => {
-              this.runtime.closeBotTarget();
-              // 退回目录等于「不在这个 Bot 会话里了」：跨设备取图的来源标记一并复位
-              this.collabForBot = false;
-              this.collabForBotId = '';
-            })
+            .fontSize(22)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal().text)
         }
+        .width(ChatMetrics.touchTarget)
+        .height(ChatMetrics.touchTarget)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          if (this.botTargetIdUi.length > 0) {
+            this.runtime.closeBotTarget();
+            // 退回目录等于「不在这个 Bot 会话里了」：跨设备取图的来源标记一并复位
+            this.collabForBot = false;
+            this.collabForBotId = '';
+          } else {
+            this.botsOpen = false;
+            this.collabForBot = false;
+            this.collabForBotId = '';
+          }
+        })
         Text(this.botTargetIdUi.length > 0 ? this.botTargetNameUi : this.tr('DS-Bot'))
-          .fontSize(this.fs(16))
+          .fontSize(16)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal().text)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textAlign(TextAlign.Center)
           .layoutWeight(1)
-        if (this.botTargetIdUi.length > 0) {
-          Text(this.tr('旁问'))
-            .fontSize(this.fs(12))
-            .fontColor(this.botSideOpenUi ? '#34D399' : '#22D3EE')
-            .padding({ left: 8 })
-            .onClick(() => {
-              // 真值放在运行时里（会话关闭/切换时会清），界面读镜像
-              this.runtime.sideOpen = !this.runtime.sideOpen;
-              this.botSideOpenUi = this.runtime.sideOpen;
-              this.runtime.notify();
-            })
-        }
-        if (this.botTargetIdUi.length > 0) {
-          Text(this.tr('图'))
-            .fontSize(this.headFs())
-            .fontColor('#22D3EE')
-            .padding({ left: this.headPad() })
-            .onClick(() => {
-              // 菜单里三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
-              // 跨设备 ServiceCollaborationKit（CollabMenu 与主会话共用）
-              this.collabForBotId = this.botTargetIdUi;
-              this.collabForBot = this.botTargetIdUi.length > 0;
-              this.botImageMenuOpen = true;
-            })
-          Text(this.tr('工作区'))
-            .fontSize(this.headFs())
-            .fontColor('#22D3EE')
-            .padding({ left: this.headPad() })
-            .onClick(() => {
-              // 浏览这个 Bot 工作区的文件（workspaceFiles/list，能列到文件）
-              this.runtime.openBotWorkspaceBrowser().then(() => {
-                this.showBrowser = true;
-              }).catch((error: Error) => {
-                promptAction.showToast({ message: this.tr('打不开工作区：') + error.message });
-              });
-            })
-          Text(this.tr('上传'))
-            .fontSize(this.headFs())
-            .fontColor('#22D3EE')
-            .padding({ left: this.headPad() })
-            .onClick(() => {
-              this.sendBotFiles();
-            })
-        }
+          .padding({ left: 4, right: 4 })
+        // 停止：只在真的在跑时出现，红色 pill，留在一级
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
-            .fontSize(this.fs(12))
+            .fontSize(12)
             .fontColor('#F85749')
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
             .backgroundColor('rgba(248,87,73,0.12)')
-            .borderRadius(8)
+            .borderRadius(15)
+            .margin({ right: 2 })
             .onClick(() => {
               this.runtime.stopBotTarget().then((stopped: boolean) => {
                 if (stopped) {
@@ -10859,52 +10826,23 @@ struct Index {
               }).catch(() => undefined);
             })
         }
-        if (this.botTargetIdUi.length === 0) {
-          Text(this.botInboxOpenUi ? this.tr('队伍') : this.tr('收件箱'))
-            .fontSize(this.fs(12))
-            .fontColor('#22D3EE')
-            .padding({ left: 8 })
-            .onClick(() => {
-              this.runtime.botInboxOpen = !this.runtime.botInboxOpen;
-              this.botInboxOpenUi = this.runtime.botInboxOpen;
-              if (this.runtime.botInboxOpen) {
-                this.runtime.loadBotInbox().catch(() => undefined);
-              }
-              this.runtime.notify();
-            })
+        // 更多：图标按钮，44dp 热区
+        Row() {
+          Image($r('app.media.ic_more'))
+            .width(20)
+            .height(20)
+            .fillColor(this.pal().text2)
         }
-        if (this.botTargetIdUi.length === 0) {
-          Text(this.tr('设置'))
-            .fontSize(this.fs(12))
-            .fontColor('#22D3EE')
-            .padding({ left: 8 })
-            .onClick(() => {
-              this.botSettingsOpen = true;
-            })
-        }
-        Text(this.tr('刷新'))
-          .fontSize(this.fs(12))
-          .fontColor('#22D3EE')
-          .padding({ left: 8 })
-          .onClick(() => {
-            if (this.botTargetIdUi.length > 0) {
-              this.runtime.loadBotPage(false).catch(() => undefined);
-            } else {
-              this.openBotsOverlay();
-            }
-          })
-        Text(this.tr('收起'))
-          .fontSize(this.fs(13))
-          .fontColor('#22D3EE')
-          .padding({ left: this.headPad() })
-          .onClick(() => {
-            this.runtime.closeBotTarget();
-            this.botsOpen = false;
-            this.collabForBot = false;
-            this.collabForBotId = '';
-          })
+        .width(ChatMetrics.touchTarget)
+        .height(ChatMetrics.touchTarget)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.botMoreOpen = true;
+        })
       }
       .width('100%')
+      .height(ChatMetrics.touchTarget)
+      .alignItems(VerticalAlign.Center)
 
       if (this.botTargetIdUi.length === 0) {
         if (this.botInboxOpenUi) {
@@ -11090,7 +11028,7 @@ struct Index {
     }
     // 必须把 scroller 绑上来：之前只声明了 botListScroller 却没交给 List，
     // scrollEdge 一直是空转，所以发完消息/进会话都停在旧位置，看不到最新回复。
-    List({ space: 8, scroller: this.botListScroller }) {
+        List({ space: 8, scroller: this.botListScroller }) {
       if (this.botHasMoreUi) {
         ListItem() {
           Text(this.tr('加载更早'))
@@ -11326,36 +11264,41 @@ struct Index {
       .border({ width: 1, color: this.pal().border })
     }, (row: BotViewRow) => 'v:' + row.id)
 
-    Row({ space: 8 }) {
-      TextInput({ text: this.botInput, placeholder: this.botRunningUi
+    // 输入坞与主会话同一套（圆角输入框 + 圆形发送键），Bot 侧只换发送目标
+    ChatDock({
+      value: this.botInput,
+      placeholder: this.botRunningUi
         ? this.tr('这一轮在跑，可以先说下一句…')
-        : this.tr('对 ') + this.botTargetNameUi + this.tr(' 说点什么') })
-        .layoutWeight(1)
-        .height(42)
-        .fontSize(this.fs(13))
-        .backgroundColor(this.pal().inputBg)
-        .fontColor(this.pal().text)
-        .placeholderColor(this.pal().text3)
-        .borderRadius(12)
-        .border({ width: 1, color: this.pal().border })
-        .padding({ left: 12, right: 12 })
-        .onChange((value: string) => {
-          this.botInput = value;
-        })
-        .onSubmit(() => {
-          this.sendBotInput();
-        })
-      Text(this.botSendingUi ? '…' : this.tr('发送'))
-        .fontSize(this.fs(13))
-        .fontColor(this.botSendingUi ? this.pal().text3 : '#22D3EE')
-        .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-        .borderRadius(12)
-        .backgroundColor('rgba(34,211,238,0.12)')
-        .onClick(() => {
-          this.sendBotInput();
-        })
-    }
+        : this.tr('对 ') + this.botTargetNameUi + this.tr(' 说点什么'),
+      sending: this.botSendingUi,
+      inputBg: this.pal().inputBg,
+      fg: this.pal().text,
+      placeholderColor: this.pal().text3,
+      accent: '#22D3EE',
+      dockBorder: this.pal().border,
+      onChange: (value: string) => {
+        this.botInput = value;
+      },
+      onSend: () => {
+        this.sendBotInput();
+      }
+    })
     .width('100%')
+  }
+
+  /** Bot 行的时间戳：主机可能给秒也可能给毫秒，统一成 HH:MM；没有时间就不显示。 */
+  private botRowClock(time: number, live: boolean): string {
+    if (live === true) {
+      return '';
+    }
+    if (!Number.isFinite(time) || time <= 0) {
+      return '';
+    }
+    const ms: number = time > 1e12 ? time : (time > 1e9 ? time * 1000 : 0);
+    if (ms <= 0) {
+      return '';
+    }
+    return formatClock(ms);
   }
 
   /** 一行消息：用户 / 机器人 / 事件。 */
@@ -11373,68 +11316,51 @@ struct Index {
         .textAlign(TextAlign.Center)
         .padding({ top: 2, bottom: 2 })
     } else {
-      Row() {
-        Column({ space: 4 }) {
-          if (row.imageRefs.length > 0) {
-            Column({ space: 4 }) {
-              ForEach(row.imageRefs, (ref: string) => {
-                if (this.botImagesUi[ref] !== undefined) {
-                  Image(this.botImagesUi[ref])
-                    .width(160)
-                    .height(160)
-                    .borderRadius(10)
-                    .objectFit(ImageFit.Cover)
-                    .onClick(() => {
-                      this.openPreview(this.botImagesUi[ref]);
-                    })
-                } else {
-                  Row({ space: 6 }) {
-                    LoadingProgress().width(12).height(12).color('#22D3EE')
-                    Text(this.tr('图片加载中…'))
-                      .fontSize(this.fs(10))
-                      .fontColor(this.pal().text3)
-                  }
-                }
-              }, (ref: string) => 'img:' + ref)
-            }
-          }
-          if (row.fileNames.length > 0) {
-            Text('📎 ' + row.fileNames.join('、'))
-              .fontSize(this.fs(11))
-              .fontColor(this.pal().text2)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          if (row.kind !== 'user' && row.name.length > 0) {
-            Row({ space: 6 }) {
-              if (this.botAvatarsUi[row.botId] !== undefined) {
-                Image(this.botAvatarsUi[row.botId])
-                  .width(18)
-                  .height(18)
-                  .borderRadius(9)
+      // 单列结构：图片 + 名字 + 气泡（气泡走公共 builder，尺寸与主会话同一套）
+      Column({ space: 4 }) {
+        if (row.imageRefs.length > 0) {
+          Column({ space: 4 }) {
+            ForEach(row.imageRefs, (ref: string) => {
+              if (this.botImagesUi[ref] !== undefined) {
+                Image(this.botImagesUi[ref])
+                  .width(160)
+                  .height(160)
+                  .borderRadius(10)
                   .objectFit(ImageFit.Cover)
+                  .onClick(() => {
+                    this.openPreview(this.botImagesUi[ref]);
+                  })
+              } else {
+                Row({ space: 6 }) {
+                  LoadingProgress().width(12).height(12).color('#22D3EE')
+                  Text(this.tr('图片加载中…'))
+                    .fontSize(this.fs(10))
+                    .fontColor(this.pal().text3)
+                }
               }
-              Text(row.name)
-                .fontSize(this.fs(10))
-                .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
-            }
+            }, (ref: string) => 'img:' + ref)
           }
-          Text(row.text)
-            .fontSize(this.fs(14))
-            .fontColor(row.kind === 'user' ? '#FFFFFF' : this.pal().text)
-            .textAlign(TextAlign.Start)
-            .copyOption(CopyOptions.LocalDevice)
         }
-        .alignItems(HorizontalAlign.Start)
-        .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-        .backgroundColor(row.kind === 'user'
-          ? 'rgba(77,107,254,0.92)'
-          : this.pal().inputBg)
-        .borderRadius(14)
-        .constraintSize({ maxWidth: this.windowWidthVp > 0 ? this.windowWidthVp * 0.78 : 520 })
+        if (row.kind !== 'user' && row.name.length > 0) {
+          Row({ space: 6 }) {
+            if (this.botAvatarsUi[row.botId] !== undefined) {
+              Image(this.botAvatarsUi[row.botId])
+                .width(18)
+                .height(18)
+                .borderRadius(9)
+                .objectFit(ImageFit.Cover)
+            }
+            Text(row.name)
+              .fontSize(ChatMetrics.metaFont)
+              .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
+          }
+        }
+        ChatBubbleView(row.kind === 'user' ? 'user' : 'assistant', row.text,
+          this.botRowClock(row.time, row.live), row.fileNames,
+          this.pal().text, this.pal().inputBg, this.pal().text2, this.pal().text3)
       }
       .width('100%')
-      .justifyContent(row.kind === 'user' ? FlexAlign.End : FlexAlign.Start)
+      .alignItems(row.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
     }
   }
 
@@ -11554,6 +11480,100 @@ struct Index {
       return this.tr('文件超过主机上限（16MB）');
     }
     return this.tr('文件发送失败：') + raw;
+  }
+
+  /** 顶部「⋯」的底部弹层：把原来那一排文字链收进来，入口一个不少。 */
+  @Builder
+  BotMoreSheet() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.dialogScrim())
+        .onClick(() => {
+          this.botMoreOpen = false;
+        })
+      Column({ space: 8 }) {
+        Text(this.botTargetIdUi.length > 0 ? this.botTargetNameUi : this.tr('DS-Bot'))
+          .fontSize(12)
+          .fontColor(this.pal().text3)
+          .width('100%')
+          .padding({ left: 4, bottom: 2 })
+        if (this.botTargetIdUi.length > 0) {
+          this.SettingsRow(this.tr('图'), '', false, () => {
+            this.botMoreOpen = false;
+            // 三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
+            // 跨设备 ServiceCollaborationKit（与主会话共用 CollabMenu）
+            this.collabForBotId = this.botTargetIdUi;
+            this.collabForBot = this.botTargetIdUi.length > 0;
+            this.botImageMenuOpen = true;
+          })
+          this.SettingsRow(this.tr('工作区'), '', false, () => {
+            this.botMoreOpen = false;
+            this.runtime.openBotWorkspaceBrowser().then(() => {
+              this.showBrowser = true;
+            }).catch((error: Error) => {
+              promptAction.showToast({ message: this.tr('打不开工作区：') + error.message });
+            });
+          })
+          this.SettingsRow(this.tr('上传'), '', false, () => {
+            this.botMoreOpen = false;
+            this.sendBotFiles();
+          })
+          this.SettingsRow(this.tr('旁问'), '', false, () => {
+            this.botMoreOpen = false;
+            this.runtime.sideOpen = !this.runtime.sideOpen;
+            this.botSideOpenUi = this.runtime.sideOpen;
+            this.runtime.notify();
+          })
+        } else {
+          this.SettingsRow(this.botInboxOpenUi ? this.tr('队伍') : this.tr('收件箱'), '', false, () => {
+            this.botMoreOpen = false;
+            this.runtime.botInboxOpen = !this.runtime.botInboxOpen;
+            this.botInboxOpenUi = this.runtime.botInboxOpen;
+            if (this.runtime.botInboxOpen) {
+              this.runtime.loadBotInbox().catch(() => undefined);
+            }
+            this.runtime.notify();
+          })
+          this.SettingsRow(this.tr('设置'), '', false, () => {
+            this.botMoreOpen = false;
+            this.botSettingsOpen = true;
+          })
+        }
+        this.SettingsRow(this.tr('刷新'), '', false, () => {
+          this.botMoreOpen = false;
+          if (this.botTargetIdUi.length > 0) {
+            this.runtime.loadBotPage(false).catch(() => undefined);
+          } else {
+            this.openBotsOverlay();
+          }
+        })
+        this.SettingsRow(this.tr('收起'), '', false, () => {
+          this.botMoreOpen = false;
+          this.runtime.closeBotTarget();
+          this.botsOpen = false;
+          this.collabForBot = false;
+          this.collabForBotId = '';
+        })
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 420 })
+      .padding({ left: 14, right: 14, top: 12, bottom: 16 })
+      .backgroundColor(this.overlayGlass())
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        blurOptions: { grayscale: [0, 12] }
+      })
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
+      .transition(TransitionEffect.translate({ y: 300 })
+        .combine(TransitionEffect.opacity(0))
+        .animation({ duration: 200, curve: Curve.Friction }))
+    }
+    .width('100%')
+    .height('100%')
   }
 
   /** DS-Bot 会话页的「图」菜单：拍照 / 相册 / 从其他设备（跨设备走 CollabMenu）。 */

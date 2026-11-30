@@ -37,7 +37,10 @@ export class BotNotice {
 /** 会话里的一行：用户 / 机器人发言 / 事件。 */
 export class BotRow {
   id: string = '';
-  /** 这一行在本页里的稳定序号（1 起）：ForEach 的 key 用它，别用 id（主机常给空串）。 */
+  /**
+   * 稳定序号：主机事件 seq（翻页后也不变）；主机没给时为 0，
+   * 由 AppRuntime 拼页时补成「当前列表里前一行 - 1」这样的值。
+   */
   seq: number = 0;
   kind: string = '';
   text: string = '';
@@ -195,15 +198,18 @@ export class BotApi {
     return jsonStr(value, 'id', '');
   }
 
-  /** 发一条消息（images / files 都是 stage 出来的 id）。 */
+  /** 发一条消息（images / files 都是 stage 出来的 id）。requestId 让主机按同一逻辑消息去重。 */
   async send(sessionId: string, text: string, images: string[],
-    files: string[] = []): Promise<Record<string, Object>> {
+    files: string[] = [], requestId: string = ''): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = { 'sessionId': sessionId, 'text': text };
     if (images.length > 0) {
       payload['images'] = images;
     }
     if (files.length > 0) {
       payload['files'] = files;
+    }
+    if (requestId.length > 0) {
+      payload['requestId'] = requestId;
     }
     return await this.call('send', payload);
   }
@@ -568,11 +574,17 @@ export function parseBotRows(value: Record<string, Object>): BotRow[] {
       continue;
     }
     const row: BotRow = new BotRow();
-    // 稳定序号：主机给了就用（翻页也一致），没给就用本页下标。
-    // 只用来做 ForEach 的 key 里的第一段，别拿去当业务 id。
+    // 稳定序号：只认主机给的 seq（翻页也一致）。
+    // 主机没给就先留 0，由 AppRuntime 在拼页时按「前面还有几行」补——
+    // 在这里用本页下标的话，翻页时新旧两页的行会拿到同一批 seq，key 撞车丢行。
     const hostSeq: number = jsonNum(raw, 'seq', 0);
-    row.seq = hostSeq > 0 ? hostSeq : index + 1;
+    row.seq = hostSeq > 0 ? hostSeq : 0;
     row.id = jsonStr(raw, 'id', '');
+    // 群聊的行 id 就是事件 seq 的字符串形式（主机 room-chat 的约定），
+    // 没带 seq 字段时拿它兜底，翻页合并才有顺序可比。
+    if (row.seq <= 0 && row.id.length > 0 && row.id.length <= 12 && isDigits(row.id)) {
+      row.seq = Number(row.id);
+    }
     row.kind = jsonStr(raw, 'kind', '');
     row.text = jsonStr(raw, 'text', '');
     row.name = jsonStr(raw, 'name', '');
@@ -595,6 +607,26 @@ export function parseBotRows(value: Record<string, Object>): BotRow[] {
     out.push(row);
   }
   return out;
+}
+
+/** 纯数字字符串？给「id 就是 seq」的群聊行兜底用。 */
+function isDigits(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 消息行的稳定键：ForEach 的 key 和去重都用它。
+ * 必须以解析层的 seq 打头 —— 主机给的行 id 常常是空串，同一秒里两条正文相同的
+ * 消息只剩时间能区分，按下标算 key 翻页就会撞车丢行。
+ */
+export function botRowKey(row: BotRow): string {
+  return row.seq + '|' + row.id + '|' + row.time;
 }
 
 /** `notices` → 提醒列表（新→旧看调用方）。 */

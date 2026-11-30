@@ -17,7 +17,7 @@ import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
 import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotTeam, BotViewRow,
-  parseBotNotices, parseBotRows, parseBotTeam } from '../net/BotApi';
+  parseBotNotices, parseBotRows, parseBotTeam, botRowKey } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
@@ -42,6 +42,9 @@ import { KeepAlive } from './KeepAlive';
 const INITIAL_HISTORY_COUNT: number = 30;
 // 最近看过的会话历史在内存里留几份，切回去可以立刻显示
 const HISTORY_CACHE_LIMIT: number = 8;
+
+/** Bot 会话里「本地先插、等主机回显认领」的那条乐观消息的 id 前缀。 */
+const BOT_LOCAL_PREFIX: string = 'local:';
 
 export const PHASE_BOOT: string = 'boot';
 export const PHASE_SETUP: string = 'setup';
@@ -839,6 +842,10 @@ export class AppRuntime {
   botError: string = '';
   botHasMore: boolean = false;
   private botCursor: Record<string, Object> | null = null;
+  /** 是否用「加载更早」翻过历史：翻过之后轮询不能再整页替换、清游标。 */
+  private botOlderLoaded: boolean = false;
+  /** 「保留已翻历史」日志上次的行数：轮询每 2 秒重复同一件事时不重复记。 */
+  private botKeptLogged: number = 0;
   private botPollTimer: number = -1;
   private botPollBusy: boolean = false;
 
@@ -887,6 +894,8 @@ export class AppRuntime {
     this.botRows = [];
     this.botCursor = null;
     this.botHasMore = false;
+    this.botOlderLoaded = false;
+    this.botKeptLogged = 0;
     this.botError = '';
     this.botLoading = true;
     this.botRunningHost = false;
@@ -951,34 +960,244 @@ export class AppRuntime {
       ? await api.roomChat(this.botTargetId, cursor)
       : await api.chat(this.botTargetId, cursor);
     const rows: BotRow[] = parseBotRows(value);
-    this.botCursor = asRecord(value['cursor']) !== undefined
+    const pageCursor: Record<string, Object> | null = asRecord(value['cursor']) !== undefined
       ? asRecord(value['cursor']) as Record<string, Object> : null;
-    this.botHasMore = this.botCursor !== null;
     this.botRunningHost = asBool(value['running']) === true;
     this.applyBotRunning();
     this.botSpeaking = jsonStr(value, 'speaking', '');
+    const beforeCount: number = this.botRows.length;
+    const beforeTail: string = beforeCount > 0 ? botRowKey(this.botRows[beforeCount - 1]) : '';
     if (older) {
-      // 旧页拼在前面；同 id 的行去重（实时行会被完整行替换）
+      // 旧页拼在前面。去重用和 ForEach key 同一个 botRowKey：
+      // 以前按 id 去重，而 Agent 发言的 id 是空串 —— 所有旧页行都被当成「已存在」丢掉了。
       const known: Set<string> = new Set<string>();
       for (const row of this.botRows) {
-        known.add(row.id);
+        known.add(botRowKey(row));
       }
       const head: BotRow[] = [];
+      let skipped: number = 0;
       for (const row of rows) {
-        if (!known.has(row.id)) {
-          head.push(row);
-          known.add(row.id);
+        const key: string = botRowKey(row);
+        if (known.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        known.add(key);
+        head.push(row);
+      }
+      if (head.length > 0) {
+        // 旧页行主机没给 seq 时，补成「当前最老一行之前」的递减值，别和现有行撞 key
+        const oldest: number = this.botRows.length > 0 && this.botRows[0].seq > 0 ? this.botRows[0].seq : 1;
+        const base: number = oldest - head.length;
+        for (let i = 0; i < head.length; i++) {
+          if (head[i].seq <= 0) {
+            head[i].seq = base + i;
+          }
         }
       }
       this.botRows = head.concat(this.botRows);
+      if (skipped > 0) {
+        LinkLog.write('bot', '行去重 翻页跳过重复 ' + skipped + ' 行（页内 ' + rows.length + ' 行）');
+      }
+      // 翻过更早页之后，游标与「还有更早」都由这一页说了算，轮询不再覆盖。
+      this.botRows = this.dedupeBotRows(this.botRows);
+      this.botOlderLoaded = true;
+      this.botCursor = pageCursor;
+      this.botHasMore = pageCursor !== null;
     } else {
-      this.botRows = rows;
+      // 新页补 seq：主机没给的行按下标补 1 起（整页替换，不会和别的页混）
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].seq <= 0) {
+          rows[i].seq = i + 1;
+        }
+      }
+      // 已经用「加载更早」翻出来的历史不能丢：2 秒轮询每跳都会拉最新页，
+      // 以前是整页替换，翻出来的更早行 1.5 秒后就被冲掉了（看起来就是「翻页丢行」）。
+      const freshMin: number = rows.length > 0 ? rows[0].seq : 0;
+      const kept: BotRow[] = [];
+      if (freshMin > 0) {
+        for (const row of this.botRows) {
+          if (row.id.indexOf(BOT_LOCAL_PREFIX) === 0) {
+            continue;   // 本地行交给 claimBotLocalRows 认领
+          }
+          if (row.seq > 0 && row.seq < freshMin) {
+            kept.push(row);
+          }
+        }
+      }
+      let merged: BotRow[] = rows;
+      if (kept.length > 0) {
+        const freshKeys: Set<string> = new Set<string>();
+        for (const row of rows) {
+          freshKeys.add(botRowKey(row));
+        }
+        const head: BotRow[] = [];
+        for (const row of kept) {
+          if (!freshKeys.has(botRowKey(row))) {
+            head.push(row);
+          }
+        }
+        // 窗口外的历史最多留 500 行：长期挂着会话时别无限涨内存
+        let keepHead: BotRow[] = head;
+        if (keepHead.length > 500) {
+          keepHead = keepHead.slice(keepHead.length - 500);
+        }
+        merged = keepHead.concat(rows);
+        if (keepHead.length > 0 && keepHead.length !== this.botKeptLogged) {
+          this.botKeptLogged = keepHead.length;
+          LinkLog.write('bot', '行去重 保留窗口外历史 ' + keepHead.length + ' 行（新页 ' + rows.length + ' 行）');
+        }
+      }
+      // 把「发了还没等到主机回显」的本地行认领掉；认领不了就保留，绝不两条都删
+      this.botRows = this.dedupeBotRows(this.claimBotLocalRows(merged));
+      // 翻过更早历史后，游标归「更早」那一页说了算；轮询别把它清回 null，
+      // 否则「加载更早」按钮会消失、再点又从头拉同一页。
+      if (!this.botOlderLoaded) {
+        this.botCursor = pageCursor;
+        this.botHasMore = pageCursor !== null;
+      }
     }
-    LinkLog.write('bot', '页面 rows=' + rows.length + ' older=' + (older ? '1' : '0')
-      + (rows.length > 0 ? (' 首=' + rows[0].id.slice(0, 8) + ' 尾=' + rows[rows.length - 1].id.slice(0, 8)
-        + ' 尾文=' + rows[rows.length - 1].text.slice(0, 16)) : ''));
+    const tail: string = this.botRows.length > 0 ? botRowKey(this.botRows[this.botRows.length - 1]) : '';
+    // 2 秒轮询每跳都写一行会把日志撑爆：只在条数或最后一行真的变了时记
+    if (older || this.botRows.length !== beforeCount || tail !== beforeTail) {
+      LinkLog.write('bot', '页面 rows=' + rows.length + ' older=' + (older ? '1' : '0')
+        + ' 列表=' + this.botRows.length
+        + ' 游标=' + (pageCursor === null ? '无' : '有')
+        + (rows.length > 0 ? (' 尾=' + rows[rows.length - 1].id.slice(0, 8)
+          + ' 尾文=' + rows[rows.length - 1].text.slice(0, 16)) : ''));
+    }
     this.notify();
     this.ensureBotImages(rows).catch(() => undefined);
+  }
+
+  /** 一行文本的短摘要（日志用，控制长度）。 */
+  private static textBrief(text: string): string {
+    const one: string = text.replace(/\n/g, ' ');
+    return one.length > 16 ? one.slice(0, 16) + '…' : one;
+  }
+
+  /** 合并后的最终兜底：同 key 只留一条，保证 ForEach 的 key 一定唯一。 */
+  private dedupeBotRows(rows: BotRow[]): BotRow[] {
+    const seen: Set<string> = new Set<string>();
+    const out: BotRow[] = [];
+    let dropped: number = 0;
+    for (const row of rows) {
+      const key: string = botRowKey(row);
+      if (seen.has(key)) {
+        dropped += 1;
+        continue;
+      }
+      seen.add(key);
+      out.push(row);
+    }
+    if (dropped > 0) {
+      LinkLog.write('bot', '行去重 合并后丢弃重复 ' + dropped + ' 行（源 ' + rows.length + ' 行）');
+    }
+    return out;
+  }
+
+  /** 本地乐观行还挂着（主机回显没到）？ */
+  private botLocalPending(localId: string): boolean {
+    for (const row of this.botRows) {
+      if (row.id === localId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 主机最近一页回来时，把本地乐观行认领成对应的主机行：
+   * 同文本 + 60 秒内（主机没给时间时放宽），从页尾往前找，先到先得。
+   * 认领失败就保留本地行、追加在末尾 —— 宁可多一行，也不能让用户觉得消息没发出去。
+   */
+  private claimBotLocalRows(hostRows: BotRow[]): BotRow[] {
+    const locals: BotRow[] = [];
+    const displayed: Set<string> = new Set<string>();
+    for (const row of this.botRows) {
+      if (row.id.indexOf(BOT_LOCAL_PREFIX) === 0) {
+        locals.push(row);
+      } else {
+        displayed.add(botRowKey(row));
+      }
+    }
+    if (locals.length === 0) {
+      return hostRows;
+    }
+    const used: number[] = [];
+    const claimed: Set<string> = new Set<string>();
+    const tryClaim = (local: BotRow, limitMs: number): boolean => {
+      for (let i = hostRows.length - 1; i >= 0; i--) {
+        const host: BotRow = hostRows[i];
+        if (host.kind !== 'user' || used.includes(i)) {
+          continue;
+        }
+        // 这一行已经在列表里显示过了：它是更早那条消息的回显，不能拿来认领新发的这条，
+        // 否则连发两条同样的话时，第二条会被并进第一条（看起来就是「少了一条」）。
+        if (displayed.has(botRowKey(host))) {
+          continue;
+        }
+        if (host.text !== local.text) {
+          continue;
+        }
+        if (limitMs > 0 && host.time > 0 && local.time > 0 && Math.abs(host.time - local.time) > limitMs) {
+          continue;
+        }
+        used.push(i);
+        claimed.add(local.id);
+        LinkLog.write('bot', '行去重 认领本地行 ' + local.id.slice(0, 14)
+          + ' → 主机行 seq=' + host.seq + ' 文本=' + AppRuntime.textBrief(local.text));
+        return true;
+      }
+      return false;
+    };
+    // 第一遍按「同文本 + 60 秒内」认领；认领不到的第二遍放宽时间：
+    // 消息排在一轮后面（正在跑时发的）时，主机落库时间可能比发送时间晚很久，
+    // 只认 60 秒会把本地行永远留在列表里，最后出现两个一样的气泡。
+    for (const local of locals) {
+      tryClaim(local, 60000);
+    }
+    for (const local of locals) {
+      if (claimed.has(local.id)) {
+        continue;
+      }
+      if (tryClaim(local, 0)) {
+        LinkLog.write('bot', '行去重 延迟回显按文本认领（超过 60 秒窗口）');
+      }
+    }
+    const out: BotRow[] = [];
+    for (const host of hostRows) {
+      out.push(host);
+    }
+    for (const local of locals) {
+      if (!claimed.has(local.id)) {
+        out.push(local);
+        LinkLog.write('bot', '行去重 本地行保留（主机还没回显）' + local.id.slice(0, 14)
+          + ' 文本=' + AppRuntime.textBrief(local.text));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 发完立刻拉一页：主机常常在 send 返回后才把这条事件写进会话，
+   * 第一次拉到的还是旧页（表现就是「发出去了但气泡没出现」）。
+   * 所以按本地行是否被认领补拉几次，直到回显出现。
+   */
+  private async loadBotPageAfterSend(localId: string): Promise<void> {
+    await this.loadBotPage(false);
+    const waits: number[] = [350, 700, 1200];
+    let attempt: number = 0;
+    while (attempt < waits.length && this.botLocalPending(localId)) {
+      await delay(waits[attempt]);
+      attempt += 1;
+      await this.loadBotPage(false);
+      LinkLog.write('bot', '回显补拉 第' + attempt + '次 认领='
+        + (this.botLocalPending(localId) ? '0' : '1'));
+    }
+    if (this.botLocalPending(localId)) {
+      LinkLog.write('bot', '回显未到 本地行先留着 id=' + localId.slice(0, 14));
+    }
   }
 
   /** 发一条消息（图片/文件都先 stage 再发）。 */
@@ -993,6 +1212,8 @@ export class AppRuntime {
     this.botSending = true;
     this.botError = '';
     this.notify();
+    // 本次发送的本地乐观行：先插进列表让用户立刻看见，等主机回显再认领
+    let localRow: BotRow | null = null;
     try {
       const ids: string[] = [];
       for (const image of images) {
@@ -1019,10 +1240,32 @@ export class AppRuntime {
         }
         body = lines.join('\n');
       }
-      await api.send(this.botTargetSession, body, ids, fileIds);
+      const requestId: string = 'h' + Date.now().toString(36) + Math.floor(Math.random() * 1000000).toString(36);
+      // 本地先插一条：主机 send 返回后、最近一页往往还是旧的（事件还没落库），
+      // 不插这条用户就会觉得「发出去了但气泡没出现」。主机回显到了在 loadBotPage 里认领。
+      localRow = new BotRow();
+      localRow.id = BOT_LOCAL_PREFIX + requestId;
+      localRow.kind = 'user';
+      localRow.text = body;
+      localRow.time = Date.now();
+      this.botRows = this.botRows.concat([localRow]);
+      LinkLog.write('bot', '本地回显 +1 文本=' + AppRuntime.textBrief(body)
+        + ' 列表=' + this.botRows.length);
+      this.notify();
+      await api.send(this.botTargetSession, body, ids, fileIds, requestId);
       this.runtime_logBotSend(ids.length);
-      await this.loadBotPage(false);
+      // 发送事务到此结束：放开 botSending，别让补拉回显的几百毫秒挡住用户连发下一条
+      this.botSending = false;
+      this.notify();
+      await this.loadBotPageAfterSend(localRow.id);
     } catch (error) {
+      // 主机的 send 失败：本地那条没发出去，撤回它，别让用户以为发出去了
+      if (localRow !== null) {
+        const dropId: string = localRow.id;
+        this.botRows = this.botRows.filter((row: BotRow) => row.id !== dropId);
+        LinkLog.write('bot', '行去重 发送失败撤回本地行 ' + dropId.slice(0, 14)
+          + ' 文本=' + AppRuntime.textBrief(localRow.text));
+      }
       this.botError = errorMessage(error);
       LinkLog.write('bot', '发送失败 ' + this.botError);
     } finally {
@@ -1413,6 +1656,8 @@ export class AppRuntime {
     this.botRows = [];
     this.botCursor = null;
     this.botHasMore = false;
+    this.botOlderLoaded = false;
+    this.botKeptLogged = 0;
     this.botRunning = false;
     this.botRunningHost = false;
     this.botSpeaking = '';
@@ -1428,9 +1673,17 @@ export class AppRuntime {
    * 按当前状态决定开/停轮询：只在会话页且在线时跑；后台降到 8 秒一次。
    * 每次 notify 都会调一次，内部有短路，开销可忽略。
    */
+  /**
+   * 按当前状态决定开/停轮询：Bot 会话开着且在线就跑；后台降到 8 秒一次。
+   * 每次 notify 都会调一次，内部有短路，开销可忽略。
+   *
+   * 这里**不能**要求 phase === PHASE_CHAT：从首页（devices 阶段）直接进 Bot 面板
+   * 时 phase 仍是 devices，以前那一版会把刚开起来的轮询立刻停掉，于是发完消息
+   * 那一页如果是旧的（主机还没来得及落库）就再也没人补拉 —— 表现就是「发出去了
+   * 但气泡一直不出现，直到手动刷新/重进」。
+   */
   private ensureBotPolling(): void {
-    const wanted: boolean = this.botTargetId.length > 0
-      && this.phase === PHASE_CHAT && this.networkOnline;
+    const wanted: boolean = this.botTargetId.length > 0 && this.networkOnline;
     if (!wanted) {
       this.stopBotPolling();
       return;
@@ -1443,7 +1696,7 @@ export class AppRuntime {
       return;
     }
     this.botPollTimer = setInterval(() => {
-      if (!this.networkOnline || this.phase !== PHASE_CHAT) {
+      if (!this.networkOnline || this.botTargetId.length === 0) {
         this.stopBotPolling();
         return;
       }

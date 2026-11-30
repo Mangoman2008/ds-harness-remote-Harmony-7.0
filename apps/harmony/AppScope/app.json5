@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "cn.r2049.dshremote",
     "vendor": "r2049",
-    "versionCode": 1000436,
-    "versionName": "0.17.314-lan",
+    "versionCode": 1000437,
+    "versionName": "0.17.315-lan",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

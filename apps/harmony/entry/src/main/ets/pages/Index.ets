@@ -15,7 +15,8 @@ import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
 import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
-import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow } from '../net/BotApi';
+import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow,
+  botRowKey } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
@@ -1101,7 +1102,9 @@ struct Index {
       this.botRowsUi = rt.botRows.slice();
       // 只在「最后一行变了」时贴底：往更早翻页是把行插到前面，那种不该把视图拽回底部
       const last: BotRow | undefined = rt.botRows.length > 0 ? rt.botRows[rt.botRows.length - 1] : undefined;
-      const lastKey: string = last === undefined ? '' : last.seq + ':' + last.text.length;
+      // 用和 ForEach 同一个稳定 key：以前用 seq+文本长度，连发两条同长度消息时 key 不变，
+      // 新消息落地了却不贴底，看起来像「没发出去」。
+      const lastKey: string = last === undefined ? '' : botRowKey(last);
       if (lastKey !== this.botLastRowKey) {
         this.botLastRowKey = lastKey;
         this.scheduleBotScrollToEnd();
@@ -11433,8 +11436,9 @@ struct Index {
           this.BotRowView(row)
         }
       // key 以解析时补的 seq 打头：主机给的行 id 常常是空串，同一秒里两条正文相同的消息
-      // 会撞 key，ForEach 直接丢掉后一条（表现为「最新回复不显示」）。seq 不要在这里按下标算。
-      }, (row: BotRow) => row.seq + '|' + row.id + '|' + row.time + (row.live ? '|l' : ''))
+      // 会撞 key，ForEach 直接丢掉后一条（表现为「最新回复不显示」）。seq 由解析层给，
+      // 翻页时也不会重排；本地回显行（seq=0）靠 id 前缀区分。
+      }, (row: BotRow) => botRowKey(row) + (row.live ? '|l' + row.text.length : ''))
     }
     .layoutWeight(1)
     .width('100%')

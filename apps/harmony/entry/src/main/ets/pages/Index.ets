@@ -113,6 +113,10 @@ struct Index {
   @State infoMsg: string = '';
   /** 自动重连提示（含倒计时与第几次），原来是死数据只给状态点染色用。 */
   @State reconnectNotice: string = '';
+  /** 连上之后短暂显示「已恢复连接 · 用时 Xs」。 */
+  @State recoveredNotice: string = '';
+  /** 重连倒计时/恢复提示的 1 秒驱动。 */
+  private reconnectTickTimer: number = -1;
   @State networkOnline: boolean = true;
   /** 会话页里正在等重连（短抖动不踢回设备列表）。 */
   @State reconnecting: boolean = false;
@@ -543,6 +547,7 @@ struct Index {
       clearInterval(this.previewStallTimer);
       this.previewStallTimer = -1;
     }
+    this.stopReconnectTick();
     this.stopPetAnimation();
     if (this.maidTimer >= 0) {
       clearInterval(this.maidTimer);
@@ -864,7 +869,16 @@ struct Index {
     this.connectedTransport = this.runtime.transportLabel;
     this.connectStage = this.runtime.connectStage;
     // 重连文案原来只用于给状态点染色，用户看不到「几秒后重连第几次」。
-    this.reconnectNotice = this.runtime.reconnectStatus;
+    // 现在用 reconnectProgressText() 现算（带第几次 + 倒计时），由 1 秒心跳驱动刷新。
+    this.reconnectNotice = this.runtime.reconnecting ? this.reconnectProgressText() : '';
+    const recoveredLeft: number = this.runtime.recoveredNoticeUntil - Date.now();
+    if (recoveredLeft > 0 && this.runtime.recoveredMs() > 0) {
+      this.recoveredNotice = this.tr('已恢复连接 · 用时 ')
+        + (Math.round(this.runtime.recoveredMs() / 100) / 10) + this.tr(' 秒');
+    } else {
+      this.recoveredNotice = '';
+    }
+    this.ensureReconnectTick();
     this.reconnecting = this.runtime.reconnecting;
     this.networkOnline = this.runtime.networkOnline;
     if (this.phase === PHASE_CONNECTING) {
@@ -2834,10 +2848,54 @@ struct Index {
     if (this.reconnectNotice.length > 0) {
       return this.reconnectNotice;
     }
+    if (this.recoveredNotice.length > 0) {
+      return this.recoveredNotice;
+    }
     if (!this.networkOnline) {
       return this.tr('网络已断开，恢复后自动重连');
     }
     return '';
+  }
+
+  /** 重连进度文案：第 N 次 + 还有几秒重试（每秒刷新一次）。 */
+  private reconnectProgressText(): string {
+    const attempt: number = this.runtime.reconnectAttemptNumber();
+    const remain: number = this.runtime.nextRetryRemainMs();
+    if (remain > 0) {
+      return this.tr('正在重连（第 ') + attempt + this.tr(' 次，')
+        + Math.ceil(remain / 1000) + this.tr(' 秒后重试）');
+    }
+    return this.tr('正在重连（第 ') + attempt + this.tr(' 次）…');
+  }
+
+  /** 有重连或恢复提示时每秒刷一次；都没有就把定时器收掉。 */
+  private ensureReconnectTick(): void {
+    const need: boolean = this.runtime.reconnecting || this.runtime.recoveredNoticeUntil > Date.now();
+    if (need && this.reconnectTickTimer < 0) {
+      this.reconnectTickTimer = setInterval(() => {
+        if (!this.runtime.reconnecting && this.runtime.recoveredNoticeUntil <= Date.now()) {
+          this.recoveredNotice = '';
+          this.stopReconnectTick();
+          return;
+        }
+        this.reconnectNotice = this.runtime.reconnecting ? this.reconnectProgressText() : '';
+        if (this.runtime.recoveredNoticeUntil > Date.now() && this.runtime.recoveredMs() > 0) {
+          this.recoveredNotice = this.tr('已恢复连接 · 用时 ')
+            + (Math.round(this.runtime.recoveredMs() / 100) / 10) + this.tr(' 秒');
+        } else {
+          this.recoveredNotice = '';
+        }
+      }, 1000);
+    } else if (!need) {
+      this.stopReconnectTick();
+    }
+  }
+
+  private stopReconnectTick(): void {
+    if (this.reconnectTickTimer >= 0) {
+      clearInterval(this.reconnectTickTimer);
+      this.reconnectTickTimer = -1;
+    }
   }
 
   /** 设备页底部统计：英文环境换单位，避免模板里嵌死「台 / 在线」。 */

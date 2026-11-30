@@ -262,7 +262,7 @@ export class AppRuntime {
    */
   private static readonly LINK_STALE_MS: number = 45000;
   /** 一次连接（含握手、能力探测、订阅）的总预算：卡住就判超时，别让界面永远停在「正在连接」。 */
-  private static readonly CONNECT_DEADLINE_MS: number = 30000;
+  private static readonly CONNECT_DEADLINE_MS: number = 12000;
   private refreshTimer: number = -1;
   /** In-flight credential renewal. The Server rotates the refresh token on every call and
    *  invalidates every token of this device when a spent one is presented again, so two
@@ -345,6 +345,12 @@ export class AppRuntime {
   /** 稳定性统计（诊断面板 + 落盘日志用）。 */
   private connectCount: number = 0;
   private disconnectCount: number = 0;
+  /** 这条链路是否已经记过一次断线（一条链路只记一次，避免 close/判死重复累加）。 */
+  private linkDownNoted: boolean = false;
+  /** 「已恢复连接 · 用时 Xs」提示显示到什么时候（0=不显示）。 */
+  recoveredNoticeUntil: number = 0;
+  /** 可达性探测在飞（net-available 后先探再连，避免重复探测）。 */
+  private netProbeInFlight: boolean = false;
   /** 断线原因归类（'link-silent' / '4003' / 'unknown'…），诊断里直接看哪类最多。 */
   private disconnectReasons: Map<string, number> = new Map<string, number>();
   private connectedAt: number = 0;
@@ -1856,6 +1862,12 @@ export class AppRuntime {
       this.connectedAt = Date.now();
       if (this.lastDisconnectAt > 0) {
         this.lastRecoveryMs = this.connectedAt - this.lastDisconnectAt;
+      }
+      const wasDown: boolean = this.linkDownNoted;
+      this.linkDownNoted = false;
+      if (wasDown && this.lastDisconnectAt > 0) {
+        // 6 秒内界面上给一句「已恢复连接 · 用时 Xs」
+        this.recoveredNoticeUntil = Date.now() + 6000;
       }
       LinkLog.write('stat', '连接 #' + this.connectCount
         + ' · transport=' + this.transportLabel
@@ -5130,19 +5142,37 @@ export class AppRuntime {
     }
   }
 
+  /**
+   * 链路确实断了：断线次数与时刻在这里记账，**与当前停在哪个页面无关**。
+   *
+   * 以前这段记在 handleDisconnect() 里，而它开头 `phase !== PHASE_CHAT` 就直接
+   * return——用户在设备列表页断线时一次都记不到（实测断了 100 秒，[stat] 仍显示
+   * 「断线 0 次」，恢复耗时也没有）。现在记账只在「断」这个事实上发生，
+   * handleDisconnect 只负责「要不要在会话页里自动回连」。
+   */
+  private noteLinkDown(reason: string): void {
+    if (this.linkDownNoted) {
+      return;
+    }
+    this.linkDownNoted = true;
+    this.disconnectCount += 1;
+    this.lastDisconnectAt = Date.now();
+    const reasonKey: string = reason.length > 0 ? reason : 'unknown';
+    this.disconnectReasons.set(reasonKey, (this.disconnectReasons.get(reasonKey) ?? 0) + 1);
+    LinkLog.write('disc', '登记断线 #' + this.disconnectCount + ' · phase=' + this.phase
+      + ' · 原因=' + reasonKey);
+  }
+
   private handleDisconnect(): void {
+    // 关闭判词必须在 teardown 之前取：teardown 会把 activeRelay 清掉。
+    const verdict: CloseVerdict | undefined = this.activeRelay !== undefined
+      ? this.activeRelay.closeVerdict : undefined;
+    this.noteLinkDown(verdict !== undefined && verdict.reason.length > 0
+      ? verdict.reason : ('code-' + (verdict !== undefined ? verdict.code : -1)));
     if (this.phase !== PHASE_CHAT) {
       LinkLog.write('disc', '链路断开但当前不在会话页（phase=' + this.phase + '），不回连');
       return;
     }
-    // 关闭判词必须在 teardown 之前取：teardown 会把 activeRelay 清掉。
-    const verdict: CloseVerdict | undefined = this.activeRelay !== undefined
-      ? this.activeRelay.closeVerdict : undefined;
-    this.disconnectCount += 1;
-    this.lastDisconnectAt = Date.now();
-    const reasonKey: string = verdict !== undefined && verdict.reason.length > 0
-      ? verdict.reason : ('code-' + (verdict !== undefined ? verdict.code : -1));
-    this.disconnectReasons.set(reasonKey, (this.disconnectReasons.get(reasonKey) ?? 0) + 1);
     const uptimeMs: number = this.connectedAt > 0 ? this.lastDisconnectAt - this.connectedAt : -1;
     const relayNow: RelayTransport | undefined = this.activeRelay;
     const silenceNow: number = relayNow !== undefined ? relayNow.linkSilenceMs() : -1;
@@ -5314,9 +5344,13 @@ export class AppRuntime {
       // Wi-Fi ↔ 移动数据这类**真实承载**切换：旧 socket 的源地址已经不存在，连接基本必死，
       // 直接判死比等看门狗快得多（看门狗要 90 秒才认定）。
       // 注意别把「无网络 → Wi-Fi」这种「重新出现」当成切换：那不是换承载，是刚恢复。
-      if (isRealBearer(previous) && isRealBearer(nextLabel) && previous !== nextLabel
-        && this.phase === PHASE_CHAT) {
-        this.markLinkSuspect('网络从 ' + previous + ' 切到 ' + nextLabel);
+      if (isRealBearer(previous) && isRealBearer(nextLabel) && previous !== nextLabel) {
+        if (this.phase === PHASE_CHAT) {
+          this.markLinkSuspect('网络从 ' + previous + ' 切到 ' + nextLabel);
+        } else if (this.phase === PHASE_CONNECTING) {
+          // 在途建连用的还是旧承载的地址：不取消的话它的失败结果会盖掉新尝试
+          this.abortInFlightConnect('承载从 ' + previous + ' 切到 ' + nextLabel);
+        }
       }
       // 还没连上时换到了一条真实承载（典型：Wi-Fi 刚关联上、移动数据让位）：
       // NetworkMonitor 已经「online」，不会再发 onAvailable，这里必须自己补一次重试，
@@ -5426,6 +5460,7 @@ export class AppRuntime {
     if (wasChat && this.currentSessionId.length > 0) {
       this.pendingResumeSessionId = this.currentSessionId;
     }
+    this.noteLinkDown(reason);
     LinkLog.write('retry', '强制重建（' + reason + '）phase=' + this.phase
       + ' target=' + (target.length > 0 ? target : '—'));
     this.pushLinkEvent('链路已死，重建连接：' + reason);
@@ -5490,6 +5525,8 @@ export class AppRuntime {
       return;
     }
     LinkLog.write('link', '判死链路：' + reason);
+    // 判死也是「断了」：这里先记账，免得 onClose 不来时统计漏一次
+    this.noteLinkDown(reason);
     this.pushLinkEvent('链路判定不可用：' + reason);
     relay.failStale(reason);
   }
@@ -5511,7 +5548,30 @@ export class AppRuntime {
         return;
       }
     }
-    this.retryNow('net-available');
+    this.probeThenRetry('net-available');
+  }
+
+  /**
+   * 网络刚恢复时：先做一次 3 秒的可达性探测，通了再建连。
+   * 实测断网恢复瞬间连撞 6 次高成本建连（都撞在还没就绪的主机上），
+   * 轻量探一次 /health 便宜得多，不通过就等下一档退避，不硬撞。
+   */
+  private probeThenRetry(reason: string): void {
+    if (this.netProbeInFlight) {
+      return;
+    }
+    this.netProbeInFlight = true;
+    const startedAt: number = Date.now();
+    this.ensureApi().then((api: RemoteServerApi) => {
+      return api.probeReachable(3000);
+    }).then(() => {
+      this.netProbeInFlight = false;
+      LinkLog.write('retry', '可达性探测通过（' + (Date.now() - startedAt) + 'ms，' + reason + '）→ 立即建连');
+      this.retryNow(reason);
+    }).catch((error: Object) => {
+      this.netProbeInFlight = false;
+      LinkLog.write('retry', '可达性探测失败（' + reason + '）→ 等下一档退避：' + errorMessage(error));
+    });
   }
 
   /** 回前台：补一次网络状态查询，并**无条件**对已有连接做一次探针体检。 */
@@ -5582,6 +5642,41 @@ export class AppRuntime {
    * - 以前要求 reconnectTimer !== -1：退避耗尽（timer 已清）之后就再也不会自动试；
    * - 以前不重置退避计数：6 次用尽后即使网络恢复也没有下一轮。
    */
+  /** 承载切换时主动取消在途建连，然后按新承载重排一次。 */
+  private abortInFlightConnect(reason: string): void {
+    if (this.phase !== PHASE_CONNECTING) {
+      return;
+    }
+    LinkLog.write('conn', '取消在途连接：' + reason);
+    this.connectCancelled = true;
+    this.clearConnectDeadline();
+    this.teardownConnection();
+    this.connectStage = '';
+    this.phase = PHASE_DEVICES;
+    this.reconnectStatus = '网络切换，正在重连…';
+    this.notify();
+    if (this.lastDeviceId.length > 0) {
+      this.autoRecovering = true;
+      this.reconnectAttempt = Math.max(this.reconnectAttempt, 1);
+      this.scheduleReconnect(this.lastDeviceId, 1000);
+    }
+  }
+
+  /** 下次自动重试还剩多少毫秒（0 = 没有安排）；界面倒计时用。 */
+  nextRetryRemainMs(): number {
+    return this.nextRetryAt > 0 ? Math.max(0, this.nextRetryAt - Date.now()) : 0;
+  }
+
+  /** 本次断线以来第几次重连（1 起）；界面文案用。 */
+  reconnectAttemptNumber(): number {
+    return this.reconnectAttempt > 0 ? this.reconnectAttempt : 1;
+  }
+
+  /** 上次恢复用了多久（毫秒，-1 表示没有记录）。 */
+  recoveredMs(): number {
+    return this.lastRecoveryMs;
+  }
+
   private retryNow(reason: string): void {
     if (this.connectCancelled || !this.networkOnline) {
       return;

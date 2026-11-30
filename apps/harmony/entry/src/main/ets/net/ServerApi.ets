@@ -4,7 +4,7 @@ import { jsonStr, jsonNum, jsonBool, jsonArr, asArray, asRecord } from '../proto
 import { AccountLoginResult, TokenPair, RemoteHostDevice, AuthorizedPeerDevice, DeviceIdentity } from '../model/Types';
 
 /** Fallback when the bundle info cannot be read; must match AppScope/app.json5. */
-const CLIENT_VERSION_FALLBACK: string = '0.17.307-lan';
+const CLIENT_VERSION_FALLBACK: string = '0.17.308-lan';
 
 let clientVersionValue: string = CLIENT_VERSION_FALLBACK;
 
@@ -229,6 +229,20 @@ export class RemoteServerApi {
   constructor(baseUrl: string, accessToken?: string) {
     this.baseUrl = normalizeServerUrl(baseUrl);
     this.accessToken = accessToken;
+  }
+
+  /**
+   * 轻量可达性探测：打一次 /health，可指定更短的超时。
+   * 断网恢复时先用它确认「服务器真的回来了」，再走昂贵的建连。
+   */
+  async probeReachable(timeoutMs: number): Promise<void> {
+    const saved: number = this.timeoutMs;
+    this.timeoutMs = timeoutMs;
+    try {
+      await this.health();
+    } finally {
+      this.timeoutMs = saved;
+    }
   }
 
   async health(): Promise<void> {

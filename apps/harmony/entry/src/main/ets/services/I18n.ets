@@ -85,6 +85,12 @@ function buildEnglish(): Map<string, string> {
   map.set(' MB 上限', ' MB limit');
   map.set(' 个读不出来', ' unreadable');
   map.set('打开会话失败：', 'Could not open the conversation: ');
+  map.set('正在重连（第 ', 'Reconnecting (attempt ');
+  map.set(' 次，', ', retrying in ');
+  map.set(' 秒后重试）', 's)');
+  map.set(' 次）…', ')…');
+  map.set('已恢复连接 · 用时 ', 'Reconnected · took ');
+  map.set(' 秒', 's');
   // —— 设备页 ——
   map.set('DSH主机列表', 'DSH hosts');
   map.set('选一台主机，继续上次的工作', 'Pick a host and pick up where you left off');

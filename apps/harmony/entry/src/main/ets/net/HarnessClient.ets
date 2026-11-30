@@ -790,7 +790,12 @@ export class HarnessAlphaClient {
         'path': path
       });
       const root: Record<string, Object> | undefined = asRecord(value);
-      return root === undefined ? 0 : jsonNum(root, 'size', 0);
+      if (root === undefined) {
+        return 0;
+      }
+      // 主机 workspaceFiles/stat 回的是 bytes（不是 size）；两个都认，免得 0 字节误判
+      const bytes: number = jsonNum(root, 'bytes', 0);
+      return bytes > 0 ? bytes : jsonNum(root, 'size', 0);
     } catch (error) {
       return 0;
     }
@@ -807,7 +812,7 @@ export class HarnessAlphaClient {
     onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
     const size: number = await this.workspaceFileSize(sessionId, path);
     if (size <= 0) {
-      throw new Error('读不到文件大小（主机没返回 stat）');
+      throw new Error('读不到文件大小（主机没返回 stat.bytes）');
     }
     if (size > maxBytes) {
       throw new Error('文件 ' + Math.round(size / 1024 / 1024) + ' MB，超过本机能预览的上限 '

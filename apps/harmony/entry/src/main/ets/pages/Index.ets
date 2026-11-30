@@ -10931,8 +10931,6 @@ struct Index {
     .backgroundColor(this.pal().bg)
   }
 
-  /** DS-Bot 目录：机器人/群组列表，只读。 */
-  @Builder
   /** DS-Bot 设置（只读）：模型供应商、连接器、密钥名、IM、当前 Bot 的记忆。 */
   @Builder
   BotSettingsOverlay() {

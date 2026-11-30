@@ -1308,7 +1308,7 @@ struct Index {
       return Promise.resolve();
     }
     this.pickingImages = true;
-    const pick = pickImages(4);
+    const pick = pickImages(4, getContext(this) as common.UIAbilityContext);
     return pick.then((picked: PickedImage[]) => {
       this.pickingImages = false;
       if (picked.length === 0) {
@@ -4099,7 +4099,7 @@ struct Index {
   /** 选一张图当首页立绘：压到 512px 长边存 base64，和壁纸同一套压缩思路。 */
   private async openHomeMascotPicker(): Promise<void> {
     try {
-      const picked: PickedImage[] = await pickImages(1);
+      const picked: PickedImage[] = await pickImages(1, getContext(this) as common.UIAbilityContext);
       if (picked.length === 0) {
         return;
       }
@@ -4412,7 +4412,7 @@ struct Index {
 
   private async openWallpaperPicker(): Promise<void> {
     try {
-      const picked: PickedImage[] = await pickImages(1);
+      const picked: PickedImage[] = await pickImages(1, getContext(this) as common.UIAbilityContext);
       if (picked.length === 0) {
         return;
       }
@@ -11149,7 +11149,8 @@ struct Index {
     if (this.runtime.botSending) {
       return;
     }
-    pickImages(6).then((picked: PickedImage[]) => {
+    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    pickImages(6, context).then((picked: PickedImage[]) => {
       if (picked.length === 0) {
         return;
       }
@@ -11158,7 +11159,10 @@ struct Index {
       }).catch((error: Error) => {
         promptAction.showToast({ message: this.tr('发送失败：') + error.message });
       });
-    }).catch(() => undefined);
+    }).catch((error: Error) => {
+      // 以前这儿吞掉异常，手机上一按「从相册选」就静默失败
+      promptAction.showToast({ message: this.tr('打不开相册：') + error.message });
+    });
   }
 
   /** DS-Bot 会话里拍照：cameraPicker，拍完直接发进当前 Bot 会话。 */

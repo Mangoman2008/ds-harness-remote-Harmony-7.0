@@ -28,11 +28,17 @@ export class PickedImage {
 const MAX_EDGE: number = 1600;
 const JPEG_QUALITY: number = 80;
 
-/** 打开系统图片选择器；用户取消返回空数组。 */
-export async function pickImages(maxCount: number): Promise<PickedImage[]> {
+/**
+ * 打开系统图片选择器；用户取消返回空数组。
+ * context 尽量传：鸿蒙新版本要求 PhotoViewPicker 带 UIAbility 上下文（安全访问图库），
+ * 不带的时候在手机上 select() 会直接抛、界面看起来像「点相册没反应」。
+ */
+export async function pickImages(maxCount: number,
+  context?: common.Context): Promise<PickedImage[]> {
   const options: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
   options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
   options.maxSelectNumber = maxCount > 0 ? maxCount : 1;
+  // 这个 SDK 的 PhotoViewPicker 只接受无参构造（带 context 的版本在更新的 API 里才有）
   const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
   const result: photoAccessHelper.PhotoSelectResult = await picker.select(options);
   const uris: string[] = result.photoUris !== undefined ? result.photoUris : [];

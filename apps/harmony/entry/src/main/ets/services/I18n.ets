@@ -76,6 +76,10 @@ function buildEnglish(): Map<string, string> {
   map.set('重试', 'Retry');
   map.set('这个类型暂不支持预览，请到电脑上打开', 'This file type cannot be previewed here; open it on the computer');
   map.set('图片预览失败：', 'Could not preview the image: ');
+  map.set('正在发送上一条，稍等一下', 'Still sending the previous message, one moment');
+  map.set('文件超过上限，已跳过：', 'Skipped, file too large: ');
+  map.set('上限', 'limit');
+  map.set('打开会话失败：', 'Could not open the conversation: ');
   // —— 设备页 ——
   map.set('DSH主机列表', 'DSH hosts');
   map.set('选一台主机，继续上次的工作', 'Pick a host and pick up where you left off');
@@ -483,6 +487,10 @@ function buildEnglish(): Map<string, string> {
   map.set('重试', 'Retry');
   map.set('这个类型暂不支持预览，请到电脑上打开', 'This file type cannot be previewed here; open it on the computer');
   map.set('图片预览失败：', 'Could not preview the image: ');
+  map.set('正在发送上一条，稍等一下', 'Still sending the previous message, one moment');
+  map.set('文件超过上限，已跳过：', 'Skipped, file too large: ');
+  map.set('上限', 'limit');
+  map.set('打开会话失败：', 'Could not open the conversation: ');
   map.set('打不开相册：', 'Could not open the gallery: ');
   map.set('主机通道还不允许传文件（缺 stage-file 放行），需要主机侧启用',
     'The host channel does not allow file uploads yet (stage-file is not allowed); the host must enable it');

@@ -19,6 +19,7 @@
 // `index.js.bak-pre-stage-file`，回滚直接拷回去即可。
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -90,5 +91,15 @@ if (!existsSync(backup)) {
   console.log('· 备份：' + backup);
 }
 writeFileSync(file, patched);
-console.log('✓ 已把 stage-file 加进 BOT_REMOTE_OPERATIONS');
+// 插入后立刻做一次语法自检；不通过就从备份回滚，避免把插件改成加载不了的状态
+const check = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+if (check.status !== 0) {
+  console.error('✗ 打完补丁后语法自检失败，正在回滚：' + (check.stderr || '').split('\n')[0]);
+  if (existsSync(backup)) {
+    copyFileSync(backup, file);
+    console.error('· 已回滚到 ' + backup);
+  }
+  process.exit(3);
+}
+console.log('✓ 已把 stage-file 加进 BOT_REMOTE_OPERATIONS（语法自检通过）');
 console.log('→ 重启 dsh web 生效（脚本不动进程）');

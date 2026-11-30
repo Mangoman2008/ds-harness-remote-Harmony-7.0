@@ -232,6 +232,14 @@ PDFKit 规定「后续调用 `loadDocument` 前必须先 `releaseDocument`」。
 
 ---
 
+## 13. 客户端的两个隐形上限
+
+- **单文件 2.9 MB**：`services/FilePicker.ets` 的 `MAX_FILE_BYTES = 3_000_000`。
+  远端单条安全消息上限 4 MiB、base64 约 ×1.37，主机 `stage-file` 本身允许 16MB——
+  是通道先卡住。超限的文件在 `pickFiles()` 里记进 `skipped`，界面提示「文件超过上限，已跳过：名字 · 上限 2.9 MB」。
+- **轮询 2 秒**：会话页在线时 2 秒一次；退到后台降到 8 秒；`phase` 离开会话页或断网
+  直接停（`ensureBotPolling()` 在每次 `notify()` 时收敛）。
+
 ## 附：已知的主机侧缺口（客户端已就绪，等主机补）
 
 1. `stage-file` 不在 ds-harness-remote 白名单（见第 8 条，有补丁脚本）；

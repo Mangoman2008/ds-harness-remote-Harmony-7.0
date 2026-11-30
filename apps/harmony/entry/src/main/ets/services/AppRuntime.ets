@@ -487,6 +487,8 @@ export class AppRuntime {
   onUiUpdate: (() => void) | undefined = undefined;
 
   notify(): void {
+    // 通知前按状态收敛一次轮询（断线/离开会话页自动停，回来自动恢复）
+    this.ensureBotPolling();
     const callback: (() => void) | undefined = this.onUiUpdate;
     if (callback !== undefined) {
       callback();
@@ -866,6 +868,9 @@ export class AppRuntime {
     this.botError = '';
     this.botLoading = true;
     this.botRunningHost = false;
+    this.sideOpen = false;
+    this.sidePairs = [];
+    this.sideBusy = false;
     this.applyBotRunning();
     this.notify();
     LinkLog.write('bot', '打开 ' + kind + ' id=' + id + ' session=' + (sessionId.length > 0 ? '有' : '无'));
@@ -993,6 +998,7 @@ export class AppRuntime {
       await this.loadBotPage(false);
     } catch (error) {
       this.botError = errorMessage(error);
+      LinkLog.write('bot', '发送失败 ' + this.botError);
     } finally {
       this.botSending = false;
       this.notify();
@@ -1024,6 +1030,7 @@ export class AppRuntime {
       return true;
     } catch (error) {
       this.botError = errorMessage(error);
+      LinkLog.write('bot', '停止失败 ' + this.botError);
       this.notify();
       return false;
     }
@@ -1388,11 +1395,37 @@ export class AppRuntime {
   }
 
   /** 会话开着时每 2 秒刷一次最新一页（0.6.8 没有 dsBot/feed）。 */
+  /** 上一次真正发轮询的时间（后台降频用）。 */
+  private botLastPollAt: number = 0;
+
+  /**
+   * 按当前状态决定开/停轮询：只在会话页且在线时跑；后台降到 8 秒一次。
+   * 每次 notify 都会调一次，内部有短路，开销可忽略。
+   */
+  private ensureBotPolling(): void {
+    const wanted: boolean = this.botTargetId.length > 0
+      && this.phase === PHASE_CHAT && this.networkOnline;
+    if (!wanted) {
+      this.stopBotPolling();
+      return;
+    }
+    this.startBotPolling();
+  }
+
   private startBotPolling(): void {
     if (this.botPollTimer >= 0) {
       return;
     }
     this.botPollTimer = setInterval(() => {
+      if (!this.networkOnline || this.phase !== PHASE_CHAT) {
+        this.stopBotPolling();
+        return;
+      }
+      if (this.appBackground && Date.now() - this.botLastPollAt < 8000) {
+        // 退到后台就降频，别每 2 秒唤醒一次
+        return;
+      }
+      this.botLastPollAt = Date.now();
       if (this.botPollBusy || this.botTargetId.length === 0 || this.botSending) {
         return;
       }
@@ -2396,6 +2429,7 @@ export class AppRuntime {
       this.filePreviewText = text;
     } catch (error) {
       this.filePreviewError = errorMessage(error);
+      LinkLog.write('ws', 'preview failed path=' + path + ' ' + this.filePreviewError);
     }
     this.filePreviewLoading = false;
     this.notify();
@@ -2906,7 +2940,7 @@ export class AppRuntime {
   /** 打开工作区根目录。 */
   async openWorkspace(workspaceId: string): Promise<void> {
     this.browseScope = '';
-    this.browseScopeLabel = '工作区';
+    this.browseScopeName = '';
     this.browsePath = '';
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {
@@ -2928,8 +2962,8 @@ export class AppRuntime {
   /** 文件浏览的作用域会话：DS-Bot 面板里浏览那个 Bot 的工作区时用；空表示当前会话。 */
   browseScope: string = '';
 
-  /** 文件浏览顶部的作用域说明（例如「工作区 · Chief」），空表示普通工作区。 */
-  browseScopeLabel: string = '';
+  /** 文件浏览作用域里的 Bot 名（空=普通工作区）；前缀文案由界面过 i18n。 */
+  browseScopeName: string = '';
 
   /** 列表是否被主机截断（workspaceFiles/list 最多 500 项）。 */
   directoryTruncated: boolean = false;
@@ -2973,9 +3007,7 @@ export class AppRuntime {
       throw new Error('还没连上会话');
     }
     this.browseScope = scope;
-    this.browseScopeLabel = this.botTargetName.length > 0
-      ? '工作区 · ' + this.botTargetName
-      : '工作区';
+    this.browseScopeName = this.botTargetName;
     await this.browseDirectory('.');
   }
 

@@ -34,7 +34,7 @@ import { DshWebGrant } from '../net/DshWebGrant';
 import { CrossDeviceCapture } from '../services/CrossDeviceCapture';
 import { CollaborationServiceFilter, CollaborationDeviceFilterType, createCollaborationServiceMenuItems,
   CollaborationServiceStateDialog } from '@kit.ServiceCollaborationKit';
-import { MAX_FILE_BYTES, PickedFile, pickFiles } from '../services/FilePicker';
+import { MAX_FILE_BYTES, FilePickOutcome, PickedFile, SkippedFile, pickFiles } from '../services/FilePicker';
 import { SavedProfile } from '../services/SecureStore';
 import { PromptFilePart, PromptImagePart } from '../net/HarnessClient';
 import { RtcBridge } from '../services/RtcBridge';
@@ -452,7 +452,9 @@ struct Index {
   /** DS-Bot 会话页的「图」菜单（拍照 / 相册 / 从其他设备取）。 */
   @State botImageMenuOpen: boolean = false;
   /** 协同取到的图发给 DS-Bot 会话而不是主会话。 */
-  @State collabToBot: boolean = false;
+  /** 从哪个 Bot 会话发起的跨设备取图（空表示不是 Bot 发起的）。 */
+  private collabForBotId: string = '';
+  private collabForBot: boolean = false;
   /** DS-Bot 会话页的输入框内容与滚动器。 */
   @State botInput: string = '';
   @State botSettingsOpen: boolean = false;
@@ -467,6 +469,8 @@ struct Index {
    * 这里把会话页要显示的状态全部镜像成 @State，由 syncFromRuntime → syncBotState 同步。
    */
   @State botTargetIdUi: string = '';
+  /** 每个 Bot 的输入框草稿（切走保存，切回来恢复，绝不把 A 的话发给 B）。 */
+  private botDrafts: Record<string, string> = {};
   @State botTargetNameUi: string = '';
   @State botRunningUi: boolean = false;
   @State botSpeakingUi: string = '';
@@ -534,6 +538,10 @@ struct Index {
     if (this.botScrollTimer >= 0) {
       clearTimeout(this.botScrollTimer);
       this.botScrollTimer = -1;
+    }
+    if (this.previewStallTimer >= 0) {
+      clearInterval(this.previewStallTimer);
+      this.previewStallTimer = -1;
     }
     this.stopPetAnimation();
     if (this.maidTimer >= 0) {
@@ -1014,7 +1022,14 @@ struct Index {
   private syncBotState(): void {
     const rt: AppRuntime = this.runtime;
     if (this.botTargetIdUi !== rt.botTargetId) {
+      // 先把上一个目标的草稿存起来，再切；切回来还能恢复
+      if (this.botTargetIdUi.length > 0) {
+        this.botDrafts[this.botTargetIdUi] = this.botInput;
+      }
       this.botTargetIdUi = rt.botTargetId;
+      this.botInput = rt.botTargetId.length > 0
+        ? (this.botDrafts[rt.botTargetId] !== undefined ? this.botDrafts[rt.botTargetId] : '')
+        : '';
       // 换了会话/退回目录：清掉贴底指纹，下次进会话要重新贴到底
       this.botLastRowKey = '';
     }
@@ -1230,16 +1245,17 @@ struct Index {
       return Promise.resolve();
     }
     this.pickingFile = true;
-    return pickFiles(1).then((files: PickedFile[]) => {
+    return pickFiles(1).then((outcome: FilePickOutcome) => {
       this.pickingFile = false;
+      if (outcome.skipped.length > 0) {
+        const one: SkippedFile = outcome.skipped[0];
+        promptAction.showToast({ message: this.fileTooLargeText(one) });
+      }
+      const files: PickedFile[] = outcome.files;
       if (files.length === 0) {
         return;
       }
       const file: PickedFile = files[0];
-      if (file.bytes > MAX_FILE_BYTES) {
-        promptAction.showToast({ message: this.tr('文件超过 2.6MB，暂时发不了') });
-        return;
-      }
       this.runtime.uploadFile(file).then((part: PromptFilePart) => {
         this.pendingFiles = this.pendingFiles.concat([part]);
       }).catch((error: Error) => {
@@ -1460,9 +1476,12 @@ struct Index {
           this.collabMsg = this.tr('接收中…（数据还不完整）');
           return;
         }
-        if (this.collabToBot) {
+        // 只有「当时确实是 Bot 面板发起」且「目标没变」才发进 Bot 会话，否则按主会话处理
+        if (this.collabForBot && this.collabForBotId.length > 0
+          && this.collabForBotId === this.runtime.botTargetId) {
           // 从 DS-Bot 面板发起：直接发进这个 Bot 会话，不进主会话的待发送区
-          this.collabToBot = false;
+          this.collabForBot = false;
+          this.collabForBotId = '';
           this.collabMsg = '';
           this.imageMenuOpen = false;
           this.botImageMenuOpen = false;
@@ -7924,8 +7943,9 @@ struct Index {
               this.runtime.browseUp();
             })
           Column({ space: 2 }) {
-            Text(this.runtime.browseScopeLabel.length > 0
-              ? this.runtime.browseScopeLabel : this.tr('工作区'))
+            Text(this.runtime.browseScopeName.length > 0
+              ? this.tr('工作区') + ' · ' + this.runtime.browseScopeName
+              : this.tr('工作区'))
               .fontSize(this.fs(10))
               .fontColor('#22D3EE')
               .maxLines(1)
@@ -9554,6 +9574,7 @@ struct Index {
 
   /** 图片文件：读字节拼成 data URL，走现有图片预览。 */
   private previewImageFile(path: string): void {
+    this.resetPdfDocument();
     const name: string = path.substring(path.lastIndexOf('/') + 1);
     this.runtime.readImagePreviewUrl(path).then((url: string) => {
       this.filePreviewOpen = true;
@@ -9564,6 +9585,8 @@ struct Index {
   }
 
   private openFilePreview(path: string): void {
+    // 换一份文件先把上一份 PDF 放掉，别让渲染器一直被占
+    this.resetPdfDocument();
     this.filePreviewStalled = false;
     this.previewProgressAt = Date.now();
     this.watchPreviewProgress();
@@ -10730,7 +10753,8 @@ struct Index {
             .onClick(() => {
               // 菜单里三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
               // 跨设备 ServiceCollaborationKit（CollabMenu 与主会话共用）
-              this.collabToBot = true;
+              this.collabForBotId = this.botTargetIdUi;
+              this.collabForBot = this.botTargetIdUi.length > 0;
               this.botImageMenuOpen = true;
             })
           Text(this.tr('工作区'))
@@ -10813,6 +10837,8 @@ struct Index {
           .onClick(() => {
             this.runtime.closeBotTarget();
             this.botsOpen = false;
+            this.collabForBot = false;
+            this.collabForBotId = '';
           })
       }
       .width('100%')
@@ -10916,6 +10942,9 @@ struct Index {
               this.runtime.openBotTarget('bot', bot.id, bot.title, bot.sessionId)
                 .then(() => {
                   this.scheduleBotScrollToEnd();
+                  if (this.runtime.botError.length > 0) {
+                    promptAction.showToast({ message: this.tr('打开会话失败：') + this.runtime.botError });
+                  }
                 })
                 .catch(() => undefined);
             })
@@ -10928,6 +10957,9 @@ struct Index {
               this.runtime.openBotTarget('room', room.id, room.title, room.sessionId)
                 .then(() => {
                   this.scheduleBotScrollToEnd();
+                  if (this.runtime.botError.length > 0) {
+                    promptAction.showToast({ message: this.tr('打开会话失败：') + this.runtime.botError });
+                  }
                 })
                 .catch(() => undefined);
             })
@@ -11350,6 +11382,7 @@ struct Index {
    */
   private sendBotImages(): void {
     if (this.runtime.botSending) {
+      promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
       return;
     }
     const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -11390,11 +11423,23 @@ struct Index {
    * DS-Bot 会话里发文件：鸿蒙系统文件选择器 DocumentViewPicker → 主机 stage-file → send { files }。
    * 主机 stage-file 单文件上限 16MB，客户端按协议单条上限再挡一层（FilePicker.MAX_FILE_BYTES）。
    */
+  /** 文件超限的统一提示：名字 + 实际大小 + 上限。 */
+  private fileTooLargeText(one: SkippedFile): string {
+    const mb: string = (MAX_FILE_BYTES / 1024 / 1024).toFixed(1);
+    const size: string = one.bytes > 0 ? '（' + AppRuntime.sizeText(one.bytes) + '）' : '';
+    return this.tr('文件超过上限，已跳过：') + one.name + size + ' · ' + this.tr('上限') + ' ' + mb + ' MB';
+  }
+
   private sendBotFiles(): void {
     if (this.runtime.botSending) {
+      promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
       return;
     }
-    pickFiles(4).then((files: PickedFile[]) => {
+    pickFiles(4).then((outcome: FilePickOutcome) => {
+      if (outcome.skipped.length > 0) {
+        promptAction.showToast({ message: this.fileTooLargeText(outcome.skipped[0]) });
+      }
+      const files: PickedFile[] = outcome.files;
       if (files.length === 0) {
         return;
       }
@@ -11439,7 +11484,8 @@ struct Index {
         .backgroundColor(this.dialogScrim())
         .onClick(() => {
           this.botImageMenuOpen = false;
-          this.collabToBot = false;
+          this.collabForBot = false;
+          this.collabForBotId = '';
         })
       Column({ space: 8 }) {
         Text(this.tr('添加图片'))
@@ -11504,7 +11550,11 @@ struct Index {
 
   private sendBotInput(): void {
     const text: string = this.botInput.trim();
-    if (text.length === 0 || this.runtime.botSending) {
+    if (text.length === 0) {
+      return;
+    }
+    if (this.runtime.botSending) {
+      promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
       return;
     }
     this.botInput = '';

@@ -85,6 +85,12 @@ function buildEnglish(): Map<string, string> {
   map.set(' MB 上限', ' MB limit');
   map.set(' 个读不出来', ' unreadable');
   map.set('打开会话失败：', 'Could not open the conversation: ');
+  map.set('Bot 团队', 'Bot team');
+  map.set('未连接主机', 'No host connected');
+  map.set('查看 Bot 团队', 'Open the bot team');
+  map.set(' 个 Bot', ' bots');
+  map.set(' · 运行中', ' · running');
+  map.set('先连接一台主机再打开 Bot 团队', 'Connect to a host before opening the bot team');
   map.set('还没有可用的 Bot', 'No bots yet');
   map.set('在主机上创建 Bot 或群之后，这里会列出来',
     'Bots and rooms created on the host will show up here');

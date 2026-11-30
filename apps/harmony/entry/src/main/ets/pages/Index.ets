@@ -454,6 +454,10 @@ struct Index {
   private pluginFormRevision: number = 0;
   /** DS-Bot 目录（机器人 + 群组）。 */
   @State botsOpen: boolean = false;
+  /** Bot 面板从哪进来的：home（首页卡片）/ settings（设置里的旧入口），决定返回去哪。 */
+  @State botsOrigin: string = 'settings';
+  /** 首页 Bot 摘要的节流时间（避免每次 notify 都拉一次 state）。 */
+  private homeBotLoadedAt: number = 0;
   /** DS-Bot 会话页的「图」菜单（拍照 / 相册 / 从其他设备取）。 */
   @State botImageMenuOpen: boolean = false;
   /** 顶部「⋯」唤起的底部弹层（刷新/收起/旁问/工作区/上传/收件箱/设置都收在这里）。 */
@@ -1090,6 +1094,11 @@ struct Index {
         this.botLastRowKey = lastKey;
         this.scheduleBotScrollToEnd();
       }
+    }
+    if (this.phase === PHASE_DEVICES && rt.connectedDeviceId.length > 0 && !this.botsOpen
+      && Date.now() - this.homeBotLoadedAt > 15000) {
+      this.homeBotLoadedAt = Date.now();
+      rt.refreshBotTeam().catch(() => undefined);
     }
     if (this.botBotsUi !== rt.botTeam.bots) {
       this.botBotsUi = rt.botTeam.bots.slice();
@@ -4004,7 +4013,7 @@ struct Index {
               this.SettingsRow(this.tr('DS-Bot'),
                 this.bots.length > 0 ? ('' + this.bots.length + ' ' + this.tr('个')) : this.tr('查看机器人/群组'),
                 false, () => {
-                  this.openBotsOverlay();
+                  this.openBotsOverlay('settings');
                 })
               this.SettingsRow(this.tr('会员'),
                 this.membershipLabel(),
@@ -4341,7 +4350,12 @@ struct Index {
   }
 
   /** 打开 DS-Bot 目录：主机没装时给出明确提示。 */
-  private openBotsOverlay(): void {
+  private openBotsOverlay(origin: string): void {
+    this.botsOrigin = origin;
+    if (origin === 'home') {
+      // 从首页进来时设置面板不该在背后
+      this.botSettingsOpen = false;
+    }
     this.botsOpen = true;
     this.botsLoading = true;
     this.botsError = '';
@@ -4365,6 +4379,30 @@ struct Index {
         this.botsError = message;
       }
     });
+  }
+
+  /** 关掉 Bot 面板：按来源回到首页 / 设置，而不是一律落回设置。 */
+  private closeBotPanel(): void {
+    this.botsOpen = false;
+    if (this.botsOrigin === 'settings') {
+      this.botSettingsOpen = true;
+    }
+  }
+
+  /** 首页 Bot 卡片的一句话摘要。 */
+  private homeBotSummary(): string {
+    if (this.runtime.connectedDeviceId.length === 0) {
+      return this.tr('未连接主机');
+    }
+    if (this.botsError.length > 0) {
+      return this.botsError;
+    }
+    const count: number = this.botBotsUi.length;
+    if (count === 0) {
+      return this.tr('查看 Bot 团队');
+    }
+    const running: string = this.runtime.botRunning ? this.tr(' · 运行中') : '';
+    return count + this.tr(' 个 Bot') + running;
   }
 
   /** 打开插件管理：读一次宿主的插件清单。 */
@@ -5652,6 +5690,52 @@ struct Index {
       .constraintSize({ maxHeight: 560 })
       .padding({ left: 20, right: 20, top: 8, bottom: 12 })
       .scrollBar(BarState.Off)
+
+      // 一级入口：Bot 团队（与主机卡并列，用 info 色区分，整卡可点）
+      Row({ space: 12 }) {
+        Stack() {
+          Image($r('app.media.ic_prompt'))
+            .width(22)
+            .height(22)
+            .fillColor(this.pal().info)
+        }
+        .width(44)
+        .height(44)
+        .alignContent(Alignment.Center)
+        .backgroundColor(this.pal().infoSoft)
+        .borderRadius(12)
+        Column({ space: 3 }) {
+          Text(this.tr('Bot 团队'))
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal().text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.homeBotSummary())
+            .fontSize(11)
+            .fontColor(this.pal().text3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('›')
+          .fontSize(16)
+          .fontColor(this.pal().text3)
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor(this.pal().card)
+      .borderRadius(14)
+      .border({ width: 1, color: this.pal().border })
+      .margin({ left: 20, right: 20, top: 4, bottom: 8 })
+      .onClick(() => {
+        if (this.runtime.connectedDeviceId.length === 0) {
+          promptAction.showToast({ message: this.tr('先连接一台主机再打开 Bot 团队') });
+          return;
+        }
+        this.openBotsOverlay('home');
+      })
       // 陪伴小人固定一块高度，上下由两个 Blank 撑开，整页内容在宽屏里垂直居中
       if (this.showMascot()) {
         Column() {
@@ -10791,7 +10875,8 @@ struct Index {
             this.collabForBot = false;
             this.collabForBotId = '';
           } else {
-            this.botsOpen = false;
+            // 目录页再返回：按来源回首页 / 设置
+            this.closeBotPanel();
             this.collabForBot = false;
             this.collabForBotId = '';
           }
@@ -10929,7 +11014,7 @@ struct Index {
         actionLabel: this.tr('刷新'),
         fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info,
         onAction: () => {
-          this.openBotsOverlay();
+          this.openBotsOverlay(this.botsOrigin);
         }
       })
     }
@@ -11560,13 +11645,13 @@ struct Index {
           if (this.botTargetIdUi.length > 0) {
             this.runtime.loadBotPage(false).catch(() => undefined);
           } else {
-            this.openBotsOverlay();
+            this.openBotsOverlay(this.botsOrigin);
           }
         }})
         KitButton({ label: this.tr('收起'), icon: $r('app.media.ic_expand'), tone: 'danger', fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
           this.botMoreOpen = false;
           this.runtime.closeBotTarget();
-          this.botsOpen = false;
+          this.closeBotPanel();
           this.collabForBot = false;
           this.collabForBotId = '';
         }})

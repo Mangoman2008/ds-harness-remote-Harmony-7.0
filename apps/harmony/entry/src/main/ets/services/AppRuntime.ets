@@ -21,7 +21,7 @@ import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, 
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
-  DirectoryEntry, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
+  DirectoryEntry, DirectoryListing, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
   HarnessWorkspaceSnapshot, HistoryPage, PromptImagePart, PromptFilePart } from '../net/HarnessClient';
 import { PickedFile } from './FilePicker';
 import { explainError, ErrorExplanation } from './ErrorText';
@@ -2272,9 +2272,9 @@ export class AppRuntime {
    * 读主机文件的完整字节：走分块读取，大文件也能预览。
    * 超过上限直接报错，不把手机内存耗光。
    */
-  async readFileBuffer(path: string): Promise<ArrayBuffer> {
+  async readFileBuffer(path: string, scope: string = ''): Promise<ArrayBuffer> {
     const harness: HarnessAlphaClient | undefined = this.harness;
-    const sessionId: string = this.currentSessionId;
+    const sessionId: string = scope.length > 0 ? scope : this.currentSessionId;
     if (harness === undefined || sessionId.length === 0) {
       throw new Error('还没连上会话');
     }
@@ -2294,7 +2294,7 @@ export class AppRuntime {
   }
 
   /** 预览主机上的文本文件：走 workspaceFiles/readBytes，base64 解码成 UTF-8。 */
-  async previewFile(path: string): Promise<void> {
+  async previewFile(path: string, scope: string = ''): Promise<void> {
     this.filePreviewPath = path;
     this.filePreviewText = '';
     this.filePreviewError = '';
@@ -2302,7 +2302,7 @@ export class AppRuntime {
     this.notify();
     try {
       // 文本预览也走分块读：日志/长文本动辄几 MB，整块读会被主机 2 MiB 上限挡掉
-      const bytes: Uint8Array = await this.readFileBuffer(path).then((buffer: ArrayBuffer) => {
+      const bytes: Uint8Array = await this.readFileBuffer(path, scope).then((buffer: ArrayBuffer) => {
         return new Uint8Array(buffer);
       });
       // 二进制文件会解出大量 NUL，直接给个提示，别把乱码糊到屏幕上
@@ -2836,6 +2836,8 @@ export class AppRuntime {
 
   /** 打开工作区根目录。 */
   async openWorkspace(workspaceId: string): Promise<void> {
+    this.browseScope = '';
+    this.browsePath = '';
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {
       return;
@@ -2853,20 +2855,52 @@ export class AppRuntime {
     await this.browseDirectory(path);
   }
 
-  /** 列出某个目录的内容。 */
+  /** 文件浏览的作用域会话：DS-Bot 面板里浏览那个 Bot 的工作区时用；空表示当前会话。 */
+  browseScope: string = '';
+
+  /** 列表是否被主机截断（workspaceFiles/list 最多 500 项）。 */
+  directoryTruncated: boolean = false;
+
+  /**
+   * 列出某个目录的内容。
+   * 优先用 workspaceFiles/list（目录 + 文件都列，按会话作用域）；
+   * 老路径（绝对路径、没有作用域）失败时退回 directoryPicker/list（只能列目录）。
+   */
   async browseDirectory(path: string): Promise<void> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined || path.length === 0) {
       return;
     }
+    const scope: string = this.browseScope.length > 0 ? this.browseScope : this.currentSessionId;
+    try {
+      const listing: DirectoryListing = await harness.listWorkspaceFiles(path, scope);
+      this.directoryEntries = listing.entries;
+      this.directoryTruncated = listing.truncated;
+      this.browsePath = path;
+      this.notify();
+      return;
+    } catch (error) {
+      logWarn('workspaceFiles/list failed, falling back to directoryPicker');
+    }
     try {
       this.directoryEntries = await harness.listDirectory(path);
+      this.directoryTruncated = false;
       this.browsePath = path;
       this.notify();
     } catch (error) {
       this.errorMsg = errorMessage(error);
       this.notify();
     }
+  }
+
+  /** 打开 DS-Bot 会话所属工作区的文件浏览（作用域=那个 Bot 的会话）。 */
+  async openBotWorkspaceBrowser(): Promise<void> {
+    const scope: string = this.botTargetSession.length > 0 ? this.botTargetSession : this.currentSessionId;
+    if (scope.length === 0) {
+      throw new Error('还没连上会话');
+    }
+    this.browseScope = scope;
+    await this.browseDirectory('.');
   }
 
   /** 返回上一级目录。 */

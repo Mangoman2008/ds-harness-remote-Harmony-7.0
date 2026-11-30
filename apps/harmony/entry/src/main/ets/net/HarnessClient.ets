@@ -47,6 +47,12 @@ export class DirectoryEntry {
 }
 
 /** 一个 Host 工作区（`workspace/list` item）。 */
+/** workspaceFiles/list 的结果：最多 500 项，超过时 truncated 为真。 */
+export class DirectoryListing {
+  entries: DirectoryEntry[] = [];
+  truncated: boolean = false;
+}
+
 export class HarnessWorkspace {
   workspaceId: string = '';
   path: string = '';
@@ -503,6 +509,48 @@ export class HarnessAlphaClient {
       throw new Error('INVALID_MESSAGE');
     }
     return value['application'] as string;
+  }
+
+  /**
+   * 列工作区目录（含文件）。主机 workspaceFiles/list：
+   *   {path} → { path, entries:[{name,type:'directory'|'file'|'other',size?}], truncated }
+   * sessionId 决定作用域根（不传就是当前会话的工作区）。
+   */
+  async listWorkspaceFiles(path: string, sessionId: string): Promise<DirectoryListing> {
+    const args: Record<string, Object> = { 'path': path.length > 0 ? path : '.' };
+    if (sessionId.length > 0) {
+      args['workspaceFileScopeId'] = sessionId;
+    }
+    const value: Object = await this.callValue('workspaceFiles/list', args);
+    const root: Record<string, Object> | undefined = asRecord(value);
+    const listing: DirectoryListing = new DirectoryListing();
+    if (root === undefined) {
+      return listing;
+    }
+    listing.truncated = asBool(root['truncated']) === true;
+    const items: Object[] | undefined = asArray(root['entries']);
+    if (items !== undefined) {
+      for (const item of items) {
+        const record: Record<string, Object> | undefined = asRecord(item);
+        if (record === undefined) {
+          continue;
+        }
+        const name: string = jsonStr(record, 'name', '');
+        if (name.length === 0) {
+          continue;
+        }
+        const entry: DirectoryEntry = new DirectoryEntry();
+        entry.name = name;
+        entry.isDirectory = jsonStr(record, 'type', '') === 'directory';
+        entry.size = jsonNum(record, 'size', 0);
+        const base: string = path.length > 0 && path !== '.' ? (path.endsWith('/') ? path : path + '/') : '';
+        entry.path = base + name;
+        listing.entries.push(entry);
+      }
+    }
+    logInfo('listWorkspaceFiles ' + path + ' -> ' + listing.entries.length + ' item(s)'
+      + (listing.truncated ? ' (truncated)' : ''));
+    return listing;
   }
 
   async listDirectory(path: string): Promise<DirectoryEntry[]> {

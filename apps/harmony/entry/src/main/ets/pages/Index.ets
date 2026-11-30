@@ -7876,6 +7876,13 @@ struct Index {
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 14, bottom: 8 })
+        if (this.runtime.directoryTruncated) {
+          Text(this.tr('这个目录超过 500 项，只显示前 500 个'))
+            .fontSize(this.fs(10))
+            .fontColor('#F5A623')
+            .width('100%')
+            .padding({ left: 14, right: 14, bottom: 6 })
+        }
         List({ space: 4 }) {
           ForEach(this.directoryEntries, (entry: DirectoryEntry) => {
             ListItem() {
@@ -9436,7 +9443,7 @@ struct Index {
     this.previewIsPdf = isPdf || isOffice;
     this.pdfError = '';
     if (!isPdf && !isOffice) {
-      this.runtime.previewFile(path);
+      this.runtime.previewFile(path, this.runtime.browseScope);
       return;
     }
     if (isOffice) {
@@ -10552,6 +10559,18 @@ struct Index {
               this.botImageMenuOpen = true;
             })
           Text(this.tr('文件'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              // 浏览这个 Bot 工作区的文件（workspaceFiles/list，能列到文件）
+              this.runtime.openBotWorkspaceBrowser().then(() => {
+                this.showBrowser = true;
+              }).catch((error: Error) => {
+                promptAction.showToast({ message: this.tr('打不开工作区：') + error.message });
+              });
+            })
+          Text(this.tr('上传'))
             .fontSize(this.fs(12))
             .fontColor('#22D3EE')
             .padding({ left: 8 })

@@ -456,6 +456,12 @@ struct Index {
   @State botsOpen: boolean = false;
   /** Bot 面板从哪进来的：home（首页卡片）/ settings（设置里的旧入口），决定返回去哪。 */
   @State botsOrigin: string = 'settings';
+  /** 会话列表顶部分段：sessions（默认）/ bot。 */
+  @State sessionsSegment: string = 'sessions';
+  /** Bot 段的错误（未安装 ds-bot 等）。 */
+  @State segmentBotError: string = '';
+  /** 会话内「快速换 Bot」弹层。 */
+  @State botSwitchOpen: boolean = false;
   /** 首页 Bot 摘要的节流时间（避免每次 notify 都拉一次 state）。 */
   private homeBotLoadedAt: number = 0;
   /** DS-Bot 会话页的「图」菜单（拍照 / 相册 / 从其他设备取）。 */
@@ -3431,6 +3437,9 @@ struct Index {
       }
       if (this.botMoreOpen) {
         this.BotMoreSheet()
+      }
+      if (this.botSwitchOpen) {
+        this.BotSwitchSheet()
       }
       // 文件浏览排在 DS-Bot 面板之后：面板里点「文件」要能压在面板上面（面板本身是最后挂的全屏层）
       if (this.showBrowser) {
@@ -7359,6 +7368,136 @@ struct Index {
   }
 
   /** Shared sessions list (header + rows); wrapped by the overlay or the landscape pane. */
+  /** 会话列表顶部「会话 | Bot」分段：默认会话段，不改原有默认行为。 */
+  @Builder
+  SessionsSegmentBar() {
+    Row({ space: 8 }) {
+      Text(this.tr('会话'))
+        .fontSize(13)
+        .fontColor(this.sessionsSegment === 'sessions' ? '#04121A' : this.pal().text2)
+        .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+        .backgroundColor(this.sessionsSegment === 'sessions' ? this.pal().info : this.pal().chip)
+        .borderRadius(15)
+        .onClick(() => {
+          this.sessionsSegment = 'sessions';
+        })
+      Text(this.tr('Bot'))
+        .fontSize(13)
+        .fontColor(this.sessionsSegment === 'bot' ? '#04121A' : this.pal().text2)
+        .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+        .backgroundColor(this.sessionsSegment === 'bot' ? this.pal().info : this.pal().chip)
+        .borderRadius(15)
+        .onClick(() => {
+          this.sessionsSegment = 'bot';
+          this.ensureSegmentBots();
+        })
+      Blank()
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+  }
+
+  /** 会话列表里的 Bot 段：直接复用 botTeam 数据，不另开请求。 */
+  @Builder
+  BotSegmentPanel() {
+    Column() {
+      if (this.runtime.connectedDeviceId.length === 0) {
+        EmptyState({
+          icon: $r('app.media.ic_host'),
+          title: this.tr('连接主机后可查看 Bot'),
+          fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info
+        })
+      } else if (this.segmentBotError.indexOf('未安装') >= 0) {
+        EmptyState({
+          icon: $r('app.media.ic_prompt'),
+          title: this.tr('此主机未安装 DS-Bot'),
+          fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info
+        })
+      } else if (this.botBotsUi.length === 0 && this.botRoomsUi.length === 0) {
+        EmptyState({
+          icon: $r('app.media.ic_prompt'),
+          title: this.tr('还没有 Bot'),
+          hint: this.tr('在主机上创建一个 Bot 或群，这里就会出现'),
+          actionLabel: this.tr('刷新'),
+          fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info,
+          onAction: () => {
+            this.ensureSegmentBots();
+          }
+        })
+      } else {
+        List({ space: 8 }) {
+          ForEach(this.botBotsUi, (bot: BotCardRow) => {
+            ListItem() {
+              KitButton({
+                label: bot.title.length > 0 ? bot.title : bot.id,
+                icon: $r('app.media.ic_prompt'),
+                fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border,
+                dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft,
+                onTap: () => {
+                  this.openBotFromSessions('bot', bot.id, bot.title, bot.sessionId);
+                }
+              })
+            }
+          }, (bot: BotCardRow) => 'segB:' + bot.id)
+          ForEach(this.botRoomsUi, (room: BotCardRow) => {
+            ListItem() {
+              KitButton({
+                label: room.title.length > 0 ? room.title : room.id,
+                icon: $r('app.media.ic_menu'),
+                fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border,
+                dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft,
+                onTap: () => {
+                  this.openBotFromSessions('room', room.id, room.title, room.sessionId);
+                }
+              })
+            }
+          }, (room: BotCardRow) => 'segR:' + room.id)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 4, bottom: 8 })
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+  }
+
+  /** 会话列表 Bot 段：拉一次 team + catalog（只为判定「未安装」）。 */
+  private ensureSegmentBots(): void {
+    this.segmentBotError = '';
+    if (this.runtime.connectedDeviceId.length === 0) {
+      return;
+    }
+    this.runtime.refreshBotTeam().catch((error: Error) => {
+      this.segmentBotError = errorMessage(error);
+    });
+    this.runtime.fetchBotCatalog().catch((error: Error) => {
+      const message: string = errorMessage(error);
+      if (message.indexOf('BOT_NOT_INSTALLED') >= 0) {
+        this.segmentBotError = this.tr('此主机未安装 DS-Bot');
+      } else if (message.indexOf('BOT_UNSUPPORTED') >= 0) {
+        this.segmentBotError = this.tr('此主机未开放 DS-Bot');
+      }
+    });
+  }
+
+  /** 从会话列表的 Bot 段直接进某个 Bot 会话。 */
+  private openBotFromSessions(kind: string, id: string, name: string, sessionId: string): void {
+    this.sessionsSegment = 'sessions';
+    this.closeDrawer();
+    this.botsOrigin = 'sessions';
+    this.botsOpen = true;
+    this.botsLoading = true;
+    this.botsError = '';
+    this.runtime.openBotTarget(kind, id, name, sessionId).then(() => {
+      this.botsLoading = false;
+    }).catch((error: Error) => {
+      this.botsLoading = false;
+      this.botsError = errorMessage(error);
+    });
+  }
+
   @Builder
   SessionsPanelBody() {
     Column() {
@@ -8807,7 +8946,12 @@ struct Index {
   @Builder
   SessionsPane() {
     Column() {
-      this.SessionsPanelBody()
+      this.SessionsSegmentBar()
+      if (this.sessionsSegment === 'sessions') {
+        this.SessionsPanelBody()
+      } else {
+        this.BotSegmentPanel()
+      }
     }
     .width(this.listPanelWidth())
     .margin({ left: 8, top: 8, bottom: 8 })
@@ -10890,6 +11034,12 @@ struct Index {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .padding({ left: 4, right: 4 })
+          .onClick(() => {
+            // 会话里点标题 = 快速换 Bot（等价于 openBotTarget，草稿逻辑照旧）
+            if (this.botTargetIdUi.length > 0) {
+              this.botSwitchOpen = true;
+            }
+          })
         // 停止：只在真的在跑时出现，红色 pill，留在一级
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
@@ -11579,6 +11729,96 @@ struct Index {
       return this.tr('文件超过主机上限（16MB）');
     }
     return this.tr('文件发送失败：') + raw;
+  }
+
+  /** 会话内快速换 Bot：底部弹层，当前 Bot 打勾，点一个直接切过去。 */
+  @Builder
+  BotSwitchSheet() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.dialogScrim())
+        .onClick(() => {
+          this.botSwitchOpen = false;
+        })
+      Column({ space: 8 }) {
+        Text(this.tr('切换 Bot'))
+          .fontSize(12)
+          .fontColor(this.pal().text3)
+          .width('100%')
+          .padding({ left: 4, bottom: 2 })
+        List({ space: 8 }) {
+          ForEach(this.botBotsUi, (bot: BotCardRow) => {
+            ListItem() {
+              this.BotSwitchRow('bot', bot.id, bot.title.length > 0 ? bot.title : bot.id, bot.sessionId,
+                $r('app.media.ic_prompt'))
+            }
+          }, (bot: BotCardRow) => 'swB:' + bot.id)
+          ForEach(this.botRoomsUi, (room: BotCardRow) => {
+            ListItem() {
+              this.BotSwitchRow('room', room.id, room.title.length > 0 ? room.title : room.id,
+                room.sessionId, $r('app.media.ic_menu'))
+            }
+          }, (room: BotCardRow) => 'swR:' + room.id)
+        }
+        .constraintSize({ maxHeight: 420 })
+        .scrollBar(BarState.Off)
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 420 })
+      .padding({ left: 14, right: 14, top: 12, bottom: 16 })
+      .backgroundColor(this.overlayGlass())
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        blurOptions: { grayscale: [0, 12] }
+      })
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
+      .transition(TransitionEffect.translate({ y: 300 })
+        .combine(TransitionEffect.opacity(0))
+        .animation({ duration: 200, curve: Curve.Friction }))
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  /** 快速换 Bot 里的一行：当前目标打勾。 */
+  @Builder
+  BotSwitchRow(kind: string, id: string, label: string, sessionId: string, icon: Resource) {
+    Row({ space: 12 }) {
+      Image(icon)
+        .width(20)
+        .height(20)
+        .fillColor(this.pal().text2)
+      Text(label)
+        .fontSize(14)
+        .fontColor(this.pal().text)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.botTargetIdUi === id) {
+        Text('✓')
+          .fontSize(15)
+          .fontColor(this.pal().info)
+      }
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 14, right: 14 })
+    .backgroundColor(this.pal().card)
+    .borderRadius(14)
+    .border({ width: 1, color: this.pal().border })
+    .onClick(() => {
+      this.botSwitchOpen = false;
+      if (this.botTargetIdUi === id) {
+        return;
+      }
+      this.runtime.openBotTarget(kind, id, label, sessionId).then(() => {
+        this.scheduleBotScrollToEnd();
+      }).catch(() => undefined);
+    })
   }
 
   /** 顶部「⋯」的底部弹层：把原来那一排文字链收进来，入口一个不少。 */

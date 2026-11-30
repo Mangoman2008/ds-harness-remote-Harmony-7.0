@@ -86,6 +86,12 @@ function buildEnglish(): Map<string, string> {
   map.set(' 个读不出来', ' unreadable');
   map.set('打开会话失败：', 'Could not open the conversation: ');
   map.set('Bot 团队', 'Bot team');
+  map.set('Bot', 'Bots');
+  map.set('连接主机后可查看 Bot', 'Connect to a host to see your bots');
+  map.set('还没有 Bot', 'No bots yet');
+  map.set('在主机上创建一个 Bot 或群，这里就会出现',
+    'Create a bot or a room on the host and it will show up here');
+  map.set('切换 Bot', 'Switch bot');
   map.set('未连接主机', 'No host connected');
   map.set('查看 Bot 团队', 'Open the bot team');
   map.set(' 个 Bot', ' bots');

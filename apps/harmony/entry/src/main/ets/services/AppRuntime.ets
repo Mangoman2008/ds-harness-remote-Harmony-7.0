@@ -889,6 +889,20 @@ export class AppRuntime {
    * 主机 chat 页没有 running 字段时，用 `state.work.turns` 里有没有当前会话兜底；
    * 主机以后补了 running，两者取或，谁先到都算（最多差一个 2 秒轮询周期）。
    */
+  /** 1520 → 1.5 KB，给附件行用。 */
+  static sizeText(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+      return '';
+    }
+    if (bytes < 1024) {
+      return bytes + ' B';
+    }
+    if (bytes < 1024 * 1024) {
+      return (bytes / 1024).toFixed(1) + ' KB';
+    }
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
   private applyBotRunning(): void {
     const session: string = this.botTargetSession;
     const turnRunning: boolean = session.length > 0 && this.botTurns[session] !== undefined;
@@ -964,7 +978,17 @@ export class AppRuntime {
           fileIds.push(stagedFile);
         }
       }
-      await api.send(this.botTargetSession, text, ids, fileIds);
+      // 主机 chat 回显只带图片、不带文件块，纯附件消息会变成一行空文本。
+      // 这里在发的时候带上一句附件说明，让消息行看得见文件名（文件本体仍走 files）。
+      let body: string = text;
+      if (body.trim().length === 0 && files.length > 0) {
+        const lines: string[] = [];
+        for (const file of files) {
+          lines.push('📎 ' + file.name + (file.bytes > 0 ? '（' + AppRuntime.sizeText(file.bytes) + '）' : ''));
+        }
+        body = lines.join('\n');
+      }
+      await api.send(this.botTargetSession, body, ids, fileIds);
       this.runtime_logBotSend(ids.length);
       await this.loadBotPage(false);
     } catch (error) {

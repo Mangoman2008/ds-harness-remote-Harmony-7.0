@@ -521,9 +521,22 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
 /** 从聊天行里取附件名（主机可能给 files / attachments 两种字段）。 */
 function fileNamesOf(raw: Record<string, Object>): string[] {
   const out: string[] = [];
+  // 单文件（群里长贴成文件）挂在 file.attachment 或 file 上
+  const single: Record<string, Object> | undefined = asRecord(raw['file']);
+  if (single !== undefined) {
+    const attachment: Record<string, Object> | undefined = asRecord(single['attachment']);
+    const name: string = attachment !== undefined
+      ? jsonStr(attachment, 'name', '') : jsonStr(single, 'name', '');
+    if (name.length > 0) {
+      out.push(name);
+    }
+  }
   let list: Object[] | undefined = asArray(raw['files']);
   if (list === undefined) {
     list = asArray(raw['attachments']);
+  }
+  if (list === undefined) {
+    list = asArray(raw['presented']);
   }
   if (list !== undefined) {
     for (const item of list) {

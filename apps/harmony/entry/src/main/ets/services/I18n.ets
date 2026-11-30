@@ -473,6 +473,7 @@ function buildEnglish(): Map<string, string> {
   map.set('卡片', 'Card');
   map.set('图', 'Image');
   map.set('文件', 'File');
+  map.set('图片预览', 'Image');
   map.set('打不开相册：', 'Could not open the gallery: ');
   map.set('主机通道还不允许传文件（缺 stage-file 放行），需要主机侧启用',
     'The host channel does not allow file uploads yet (stage-file is not allowed); the host must enable it');

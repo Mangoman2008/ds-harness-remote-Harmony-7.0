@@ -365,6 +365,8 @@ struct Index {
   private chatRowsCache: ChatItem[] = [];
   /** 图片全屏预览：src、缩放与平移。 */
   @State previewSrc: string = '';
+  /** 预览标题：data: 开头时不能拿整串 base64 当标题。 */
+  @State previewTitle: string = '';
   @State previewActive: boolean = false;
   @State previewScale: number = 1;
   @State previewOffsetX: number = 0;
@@ -8997,7 +8999,10 @@ struct Index {
   }
 
   /** 点开图片：全屏查看，双指缩放 / 拖动 / 双击复位。 */
-  private openPreview(src: string): void {
+  private openPreview(src: string, title: string = ''): void {
+    this.previewTitle = title.length > 0 ? title : (src.startsWith('data:')
+      ? this.tr('图片预览')
+      : src.substring(src.lastIndexOf('/') + 1));
     if (!isRemoteImage(src) && !this.images.has(src)) {
       // 慢链路下 300ms 定时器会落空，改成立即开、overlay 自己显示 loading
       this.loadMdImage(src);
@@ -9147,7 +9152,7 @@ struct Index {
       }
       // 顶部：路径 + 关闭
       Row({ space: 10 }) {
-        Text(this.previewSrc)
+        Text(this.previewTitle.length > 0 ? this.previewTitle : this.previewSrc)
           .fontSize(this.fs(11))
           .fontColor('rgba(255,255,255,0.75)')
           .maxLines(1)
@@ -11068,7 +11073,11 @@ struct Index {
   /** 一行消息：用户 / 机器人 / 事件。 */
   @Builder
   BotRowView(row: BotRow) {
-    if (row.kind === 'event') {
+    // 空行（没正文、没图、也没附件名）直接不画，避免出现空气泡
+    if (row.kind !== 'event' && row.text.length === 0
+      && row.imageRefs.length === 0 && row.fileNames.length === 0) {
+      Row().width('100%').height(0)
+    } else if (row.kind === 'event') {
       Text(row.text.length > 0 ? row.text : row.event)
         .fontSize(this.fs(10))
         .fontColor(this.pal().text3)

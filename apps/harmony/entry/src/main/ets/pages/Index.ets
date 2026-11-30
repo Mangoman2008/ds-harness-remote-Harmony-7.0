@@ -34,7 +34,7 @@ import { DshWebGrant } from '../net/DshWebGrant';
 import { CrossDeviceCapture } from '../services/CrossDeviceCapture';
 import { CollaborationServiceFilter, CollaborationDeviceFilterType, createCollaborationServiceMenuItems,
   CollaborationServiceStateDialog } from '@kit.ServiceCollaborationKit';
-import { MAX_FILE_BYTES, FilePickOutcome, PickedFile, SkippedFile, pickFiles } from '../services/FilePicker';
+import { MAX_FILE_BYTES, FilePickOutcome, PickedFile, SKIP_TOO_LARGE, SkippedFile, pickFiles } from '../services/FilePicker';
 import { SavedProfile } from '../services/SecureStore';
 import { PromptFilePart, PromptImagePart } from '../net/HarnessClient';
 import { RtcBridge } from '../services/RtcBridge';
@@ -1068,7 +1068,7 @@ struct Index {
       this.botRowsUi = rt.botRows.slice();
       // 只在「最后一行变了」时贴底：往更早翻页是把行插到前面，那种不该把视图拽回底部
       const last: BotRow | undefined = rt.botRows.length > 0 ? rt.botRows[rt.botRows.length - 1] : undefined;
-      const lastKey: string = last === undefined ? '' : last.id + ':' + last.text.length;
+      const lastKey: string = last === undefined ? '' : last.seq + ':' + last.text.length;
       if (lastKey !== this.botLastRowKey) {
         this.botLastRowKey = lastKey;
         this.scheduleBotScrollToEnd();
@@ -1248,8 +1248,7 @@ struct Index {
     return pickFiles(1).then((outcome: FilePickOutcome) => {
       this.pickingFile = false;
       if (outcome.skipped.length > 0) {
-        const one: SkippedFile = outcome.skipped[0];
-        promptAction.showToast({ message: this.fileTooLargeText(one) });
+        promptAction.showToast({ message: this.fileSkippedText(outcome.skipped) });
       }
       const files: PickedFile[] = outcome.files;
       if (files.length === 0) {
@@ -1505,6 +1504,9 @@ struct Index {
     if (stateCode === 1001202001 || stateCode === 1001202003) {
       CrossDeviceCapture.reset();
       this.collabMsg = this.tr('已取消');
+      // 取消了就把「这次是给哪个 Bot 取的」清掉，否则下一次主会话的协同可能被误发进 Bot
+      this.collabForBot = false;
+      this.collabForBotId = '';
       return;
     }
     if (stateCode !== 0 && stateCode !== 1001202005) {
@@ -10724,6 +10726,9 @@ struct Index {
             .padding({ left: 4, right: 8 })
             .onClick(() => {
               this.runtime.closeBotTarget();
+              // 退回目录等于「不在这个 Bot 会话里了」：跨设备取图的来源标记一并复位
+              this.collabForBot = false;
+              this.collabForBotId = '';
             })
         }
         Text(this.botTargetIdUi.length > 0 ? this.botTargetNameUi : this.tr('DS-Bot'))
@@ -11045,10 +11050,9 @@ struct Index {
         ListItem() {
           this.BotRowView(row)
         }
-      // key 里必须带上时间/正文：主机给的行 id 常常是空串，只按「长度」做 key
-      // 会让两条长度相同的消息撞 key，ForEach 直接把后一条丢掉（表现为「最新回复不显示」）。
-      }, (row: BotRow) => row.id + '|' + row.time + '|' + row.text.length + '|'
-        + row.text.substring(0, 12) + (row.live ? '|l' : ''))
+      // key 以解析时补的 seq 打头：主机给的行 id 常常是空串，同一秒里两条正文相同的消息
+      // 会撞 key，ForEach 直接丢掉后一条（表现为「最新回复不显示」）。seq 不要在这里按下标算。
+      }, (row: BotRow) => row.seq + '|' + row.id + '|' + row.time + (row.live ? '|l' : ''))
     }
     .layoutWeight(1)
     .width('100%')
@@ -11419,17 +11423,36 @@ struct Index {
     });
   }
 
+  /** 文件没能加进来的统一提示：几个、哪几个（带大小）、为什么。 */
+  private fileSkippedText(list: SkippedFile[]): string {
+    const names: string[] = [];
+    let tooLarge: number = 0;
+    let unreadable: number = 0;
+    for (const one of list) {
+      const size: string = one.bytes > 0 ? '（' + AppRuntime.sizeText(one.bytes) + '）' : '';
+      names.push(one.name + size);
+      if (one.reason === SKIP_TOO_LARGE) {
+        tooLarge += 1;
+      } else {
+        unreadable += 1;
+      }
+    }
+    const mb: string = (MAX_FILE_BYTES / 1024 / 1024).toFixed(1);
+    const why: string[] = [];
+    if (tooLarge > 0) {
+      why.push(tooLarge + this.tr(' 个超过 ') + mb + this.tr(' MB 上限'));
+    }
+    if (unreadable > 0) {
+      why.push(unreadable + this.tr(' 个读不出来'));
+    }
+    return this.tr('共 ') + list.length + this.tr(' 个文件未能加入：') + names.join('、')
+      + '（' + why.join(' · ') + '）';
+  }
+
   /**
    * DS-Bot 会话里发文件：鸿蒙系统文件选择器 DocumentViewPicker → 主机 stage-file → send { files }。
    * 主机 stage-file 单文件上限 16MB，客户端按协议单条上限再挡一层（FilePicker.MAX_FILE_BYTES）。
    */
-  /** 文件超限的统一提示：名字 + 实际大小 + 上限。 */
-  private fileTooLargeText(one: SkippedFile): string {
-    const mb: string = (MAX_FILE_BYTES / 1024 / 1024).toFixed(1);
-    const size: string = one.bytes > 0 ? '（' + AppRuntime.sizeText(one.bytes) + '）' : '';
-    return this.tr('文件超过上限，已跳过：') + one.name + size + ' · ' + this.tr('上限') + ' ' + mb + ' MB';
-  }
-
   private sendBotFiles(): void {
     if (this.runtime.botSending) {
       promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
@@ -11437,7 +11460,7 @@ struct Index {
     }
     pickFiles(4).then((outcome: FilePickOutcome) => {
       if (outcome.skipped.length > 0) {
-        promptAction.showToast({ message: this.fileTooLargeText(outcome.skipped[0]) });
+        promptAction.showToast({ message: this.fileSkippedText(outcome.skipped) });
       }
       const files: PickedFile[] = outcome.files;
       if (files.length === 0) {
@@ -11551,6 +11574,11 @@ struct Index {
   private sendBotInput(): void {
     const text: string = this.botInput.trim();
     if (text.length === 0) {
+      // 连点两次发送：第一次已经把输入框清空、还在等主机回，第二次会落到这里。
+      // 不给提示的话用户看到的就是「点了没反应」，所以这里也要说一声。
+      if (this.runtime.botSending) {
+        promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
+      }
       return;
     }
     if (this.runtime.botSending) {

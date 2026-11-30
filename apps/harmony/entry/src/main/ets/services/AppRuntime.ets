@@ -240,9 +240,18 @@ export class AppRuntime {
   private fetchedAttachments: Map<string, string> = new Map<string, string>();
   /** 历史图片补水已排程（历史是异步帧回来的，不能在 openSession 里只跑一次）。 */
   private imageHydrateScheduled: boolean = false;
-  /** 断线后的重连退避：逐次放大，最多 MAX_RECONNECT_ATTEMPTS 次后交回用户。 */
-  private static readonly RECONNECT_DELAYS_MS: number[] = [1000, 2000, 4000, 8000, 15000, 30000];
-  private static readonly MAX_RECONNECT_ATTEMPTS: number = 6;
+  /**
+   * 断线后的重连退避：前 6 档快速重试（1→30 秒），之后转长退避（60→300 秒），**永远不放弃**。
+   * 用户在电梯里、开会断网一小时，回来时应该自己连上，而不是看到「重连次数用尽」再去点。
+   */
+  private static readonly RECONNECT_DELAYS_MS: number[] =
+    [1000, 2000, 4000, 8000, 15000, 30000, 60000, 120000, 240000, 300000];
+  /** 前几档算「快速重连」；超过就进长退避模式（界面照示出来，但继续试）。 */
+  private static readonly FAST_RECONNECT_ATTEMPTS: number = 6;
+  /** 长退避封顶：5 分钟一次。 */
+  private static readonly LONG_RETRY_CAP_MS: number = 300000;
+  /** 设备列表页的探测间隔：那边没有下行流量，比会话页放宽到 60 秒。 */
+  private static readonly DEVICE_PROBE_IDLE_MS: number = 60000;
   /** 在线状态探测预算（毫秒）：超时按「未知」处理，不挡连接。 */
   private static readonly PRESENCE_BUDGET_MS: number = 4000;
   /** session/list 的单次预算：中继下主机实测 9 秒上下，给足 20 秒再用重试兜底。 */
@@ -285,6 +294,13 @@ export class AppRuntime {
   private reconnectTimer: number = -1;
   /** 退避耗尽后仍允许「网络恢复/回前台」再试一轮，否则用户只能手点或杀进程。 */
   private reconnectExhausted: boolean = false;
+  /** 长退避模式：快速重连用尽后每 60→300 秒再试一次，不再交回用户。 */
+  private longRetryMode: boolean = false;
+  /** 下次自动重连的计划时刻（0 = 没有安排）：诊断面板算倒计时用。 */
+  private nextRetryAt: number = 0;
+  /** 回前台探针：正在跑的标志 + 上次发出的时刻（onPageShow 可能连发，做 3 秒去抖）。 */
+  private foregroundProbeInFlight: boolean = false;
+  private lastForegroundProbeAt: number = 0;
   /** 「等主机重新上线」的起始时刻（0 = 不在等）；此状态下不消耗重连次数，最多等 90 秒。 */
   private offlineWaitSince: number = 0;
   /**
@@ -872,6 +888,9 @@ export class AppRuntime {
     this.sidePairs = [];
     this.sideBusy = false;
     this.applyBotRunning();
+    // 首屏加载期间占住轮询闸门：notify() 会确保轮询启动，不占住的话首屏与第一跳轮询
+    // 会并发两次 chat（两个响应都写 botRows，白跑一次）。
+    this.botPollBusy = true;
     this.notify();
     LinkLog.write('bot', '打开 ' + kind + ' id=' + id + ' session=' + (sessionId.length > 0 ? '有' : '无'));
     try {
@@ -885,6 +904,7 @@ export class AppRuntime {
       LinkLog.write('bot', '打开失败 ' + this.botError);
     } finally {
       this.botLoading = false;
+      this.botPollBusy = false;   // 放开轮询闸门，这时首屏已经就位
       this.notify();
     }
   }
@@ -1845,6 +1865,7 @@ export class AppRuntime {
       this.reconnectAttempt = 0;
       this.reconnectExhausted = false;
       this.autoRecovering = false;
+      this.longRetryMode = false;
       this.offlineWaitSince = 0;
       this.reconnectStatus = '';
       this.clearReconnectTimer();
@@ -1882,8 +1903,7 @@ export class AppRuntime {
         }
       }
       const autoRetry: boolean = !this.connectCancelled && deviceId === this.lastDeviceId
-        && (this.reconnectAttempt > 0 || this.autoRecovering)
-        && this.reconnectAttempt < AppRuntime.MAX_RECONNECT_ATTEMPTS;
+        && (this.reconnectAttempt > 0 || this.autoRecovering);
       if (!this.connectCancelled && !autoRetry) {
         this.errorMsg = errorMessage(error);
         this.setRetry('重新连接', () => {
@@ -1895,7 +1915,7 @@ export class AppRuntime {
         this.phase = PHASE_DEVICES;
       }
       if (autoRetry) {
-        // 自动重连期间的单次失败不打断退避序列，继续按下一档重试。
+        // 自动重连期间的单次失败不打断退避序列，继续按下一档重试（长退避也一直试）。
         // 例外：失败原因是「主机不在线」——说明服务器已经回来了，只是主机插件还没重新注册，
         // 这种通常几秒内就好，按 30 秒退避去等纯属浪费（实测恢复被拖到 34.8 秒）。
         const index: number = Math.min(this.reconnectAttempt, AppRuntime.RECONNECT_DELAYS_MS.length - 1);
@@ -1903,6 +1923,8 @@ export class AppRuntime {
           ? Math.min(2000, AppRuntime.RECONNECT_DELAYS_MS[index])
           : AppRuntime.RECONNECT_DELAYS_MS[index];
         this.reconnectAttempt += 1;
+        this.longRetryMode = !hostOffline
+          && this.reconnectAttempt > AppRuntime.FAST_RECONNECT_ATTEMPTS;
         if (hostOffline) {
           // 主机侧还没回来时，说明「服务器通了、主机还没上线」，别用「重连失败」吓人
           const waited: number = this.offlineWaitSince > 0
@@ -1910,11 +1932,10 @@ export class AppRuntime {
           this.reconnectStatus = '主机还没重新上线，' + Math.round(delay / 1000)
             + ' 秒后再试（已等 ' + waited + ' 秒）';
         } else {
-          this.reconnectStatus = '重连失败，' + Math.round(delay / 1000) + ' 秒后重试（第 '
-            + this.reconnectAttempt + ' / ' + AppRuntime.MAX_RECONNECT_ATTEMPTS + ' 次）';
+          this.reconnectStatus = this.describeRetry('重连失败', delay);
         }
         LinkLog.write('conn', '自动重连失败，' + Math.round(delay / 1000) + 's 后第 '
-          + this.reconnectAttempt + ' 次');
+          + this.reconnectAttempt + ' 次' + (this.longRetryMode ? '（长退避）' : ''));
         this.scheduleReconnect(deviceId, delay);
       }
     } finally {
@@ -2029,6 +2050,7 @@ export class AppRuntime {
     this.clearConnectDeadline();
     this.reconnectExhausted = false;
     this.reconnectAttempt = 0;
+    this.longRetryMode = false;
     this.reconnectStatus = '';
     this.errorMsg = '';
     this.phase = PHASE_DEVICES;
@@ -2051,6 +2073,7 @@ export class AppRuntime {
     this.clearConnectDeadline();
     this.reconnectExhausted = false;
     this.reconnectAttempt = 0;
+    this.longRetryMode = false;
     this.reconnectStatus = '';
     this.phase = PHASE_DEVICES;
     this.notify();
@@ -2063,6 +2086,7 @@ export class AppRuntime {
     this.teardownConnection();
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
+    this.longRetryMode = false;
     this.reconnectStatus = '';
     this.phase = PHASE_DEVICES;
     this.errorMsg = '';
@@ -5145,52 +5169,60 @@ export class AppRuntime {
       this.notify();
       return;
     }
-    if (target.length > 0 && this.reconnectAttempt < AppRuntime.MAX_RECONNECT_ATTEMPTS) {
-      const index: number = Math.min(this.reconnectAttempt, AppRuntime.RECONNECT_DELAYS_MS.length - 1);
-      const delay: number = AppRuntime.RECONNECT_DELAYS_MS[index];
-      this.reconnectAttempt += 1;
-      this.errorMsg = '';
-      // 短抖动不把用户踢回设备列表：留在会话页，消息和滚动位置都还在，
-      // 连上后直接回到这个会话（pendingResumeSessionId）。
-      this.reconnecting = true;
-      if (this.currentSessionId.length > 0) {
-        this.pendingResumeSessionId = this.currentSessionId;
-      }
-      const cause: string = verdict !== undefined && verdict.message.length > 0
-        ? verdict.message : '与主机的连接已断开';
-      this.reconnectStatus = cause + '，' + Math.round(delay / 1000)
-        + ' 秒后自动重连（第 ' + this.reconnectAttempt + ' / ' + AppRuntime.MAX_RECONNECT_ATTEMPTS + ' 次）';
-      NetTrace.autoReconnect();
-      this.pushLinkEvent('断线：' + cause + ' → ' + Math.round(delay / 1000) + 's 后第 '
-        + this.reconnectAttempt + ' 次重连（累计 ' + NetTrace.stats().autoReconnects + ' 次）');
+    if (target.length === 0) {
+      // 没有目标主机就无从重连：交回用户
+      this.reconnecting = false;
+      this.reconnectExhausted = false;
+      this.pendingResumeSessionId = '';
+      this.phase = PHASE_DEVICES;
+      this.reconnectStatus = '';
+      this.errorMsg = '与主机的连接已断开，点「连接」可以重试。';
+      this.pushLinkEvent('断线：没有可重连的目标主机');
       this.notify();
-      this.scheduleReconnect(target, delay);
       return;
     }
-    // 退避耗尽：这时确实要交回用户，文案带上原因和下一步动作
-    // （reconnectExhausted=true 让「网络恢复/回前台」还能再自动试一轮，不必手点或杀进程）
-    this.reconnecting = false;
-    this.reconnectExhausted = this.reconnectAttempt > 0;
-    this.pendingResumeSessionId = '';
-    this.phase = PHASE_DEVICES;
-    this.reconnectStatus = '';
-    if (this.reconnectAttempt > 0) {
-      const why: string = verdict !== undefined && verdict.message.length > 0
-        ? verdict.message : '主机一直连不上';
-      this.errorMsg = '连续 ' + this.reconnectAttempt + ' 次重连都没成功（' + why + '）。'
-        + '已回到主机列表：检查网络或主机是否在线后点「连接」，网络恢复时也会自动再试一次。';
-    } else {
-      this.errorMsg = '与主机的连接已断开，点「连接」可以重试。';
+    // 退避**永不耗尽**：前 6 档 1→30 秒快速重试，之后 60/120/240/300 秒长退避一直试下去。
+    // 只有授权类错误（verdict.stopAutoReconnect，上面已 return）才停。
+    const index: number = Math.min(this.reconnectAttempt, AppRuntime.RECONNECT_DELAYS_MS.length - 1);
+    const delay: number = AppRuntime.RECONNECT_DELAYS_MS[index];
+    this.reconnectAttempt += 1;
+    this.longRetryMode = this.reconnectAttempt > AppRuntime.FAST_RECONNECT_ATTEMPTS;
+    this.errorMsg = '';
+    // 短抖动不把用户踢回设备列表：留在会话页，消息和滚动位置都还在，
+    // 连上后直接回到这个会话（pendingResumeSessionId）。
+    this.reconnecting = true;
+    this.reconnectExhausted = false;
+    if (this.currentSessionId.length > 0) {
+      this.pendingResumeSessionId = this.currentSessionId;
     }
-    this.reconnectAttempt = 0;
-    this.pushLinkEvent('重连次数用尽，已回到主机列表');
+    const cause: string = verdict !== undefined && verdict.message.length > 0
+      ? verdict.message : '与主机的连接已断开';
+    this.reconnectStatus = this.describeRetry(cause, delay);
+    NetTrace.autoReconnect();
+    this.pushLinkEvent('断线：' + cause + ' → ' + Math.round(delay / 1000) + 's 后第 '
+      + this.reconnectAttempt + ' 次重连（累计 ' + NetTrace.stats().autoReconnects + ' 次）');
     this.notify();
+    this.scheduleReconnect(target, delay);
+  }
+
+  /** 重连状态文案：快速档与长退避档分开说，长退避要明确写出「还在试」。 */
+  private describeRetry(cause: string, delayMs: number): string {
+    const seconds: number = Math.round(delayMs / 1000);
+    if (this.reconnectAttempt <= AppRuntime.FAST_RECONNECT_ATTEMPTS) {
+      return cause + '，' + seconds + ' 秒后自动重连（第 ' + this.reconnectAttempt + ' 次）';
+    }
+    return cause + '，' + seconds + ' 秒后再试（第 ' + this.reconnectAttempt
+      + ' 次 · 长退避，最长 5 分钟一次）';
   }
 
   private scheduleReconnect(deviceId: string, delay: number): void {
     this.clearReconnectTimer();
+    // 长退避封顶 5 分钟：数组里已经封顶，这里再兜一层，防以后加档位忘了
+    const capped: number = Math.min(delay, AppRuntime.LONG_RETRY_CAP_MS);
+    this.nextRetryAt = Date.now() + capped;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = -1;
+      this.nextRetryAt = 0;
       const allowed: boolean = this.phase === PHASE_DEVICES
         || (this.phase === PHASE_CHAT && this.reconnecting);
       if (!allowed || this.connectCancelled) {
@@ -5199,7 +5231,7 @@ export class AppRuntime {
       this.connectDevice(deviceId).catch((error: Error) => {
         logWarn('reconnect attempt failed');
       });
-    }, delay);
+    }, capped);
   }
 
   private clearReconnectTimer(): void {
@@ -5207,6 +5239,20 @@ export class AppRuntime {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = -1;
     }
+    this.nextRetryAt = 0;
+  }
+
+  /** 下次重试倒计时文案（诊断面板用）：'未安排' / '23 秒后（19:42:10）'。 */
+  private nextRetryText(): string {
+    if (this.reconnectTimer === -1 || this.nextRetryAt <= 0) {
+      return '未安排';
+    }
+    const remain: number = Math.max(0, this.nextRetryAt - Date.now());
+    const clock: Date = new Date(this.nextRetryAt);
+    const pad = (value: number): string => (value < 10 ? '0' + value : '' + value);
+    const at: string = pad(clock.getHours()) + ':' + pad(clock.getMinutes()) + ':'
+      + pad(clock.getSeconds());
+    return Math.ceil(remain / 1000) + ' 秒后（' + at + '）';
   }
 
   /**
@@ -5310,8 +5356,19 @@ export class AppRuntime {
     }
   }
 
+  /** 探测拿到「主机不认识这个 RPC」也算活着：有回包就说明链路是通的。 */
+  private probeSaysLinkAlive(text: string): boolean {
+    const lower: string = text.toLowerCase();
+    return lower.indexOf('method') >= 0 || lower.indexOf('unknown') >= 0
+      || text.indexOf('不支持') >= 0 || lower.indexOf('not allowed') >= 0;
+  }
+
   private onProbeTick(): void {
-    if (this.phase !== PHASE_CHAT || this.appBackground) {
+    // 会话页和设备列表页都要探：从会话页退回列表时连接是**保持**的，
+    // 那边没有下行流量，一旦半开就是「看着连着、其实点不动」。
+    const onChat: boolean = this.phase === PHASE_CHAT;
+    const onDevices: boolean = this.phase === PHASE_DEVICES;
+    if ((!onChat && !onDevices) || this.appBackground) {
       return;
     }
     const relay: RelayTransport | undefined = this.activeRelay;
@@ -5319,8 +5376,9 @@ export class AppRuntime {
     if (relay === undefined || core === undefined || this.probeInFlight) {
       return;
     }
+    const idleMs: number = onChat ? AppRuntime.PROBE_IDLE_MS : AppRuntime.DEVICE_PROBE_IDLE_MS;
     const silence: number = relay.linkSilenceMs();
-    if (silence >= 0 && silence < AppRuntime.PROBE_IDLE_MS) {
+    if (silence >= 0 && silence < idleMs) {
       return;
     }
     this.probeInFlight = true;
@@ -5329,20 +5387,70 @@ export class AppRuntime {
     // 「主机回了错误」同样证明链路活着。
     core.rpc('harness.transport.describe', {}, 6000, 'probe').then(() => {
       this.probeInFlight = false;
-      LinkLog.write('probe', '空闲 ' + silence + 'ms，探测成功（' + (Date.now() - startedAt) + 'ms）');
+      LinkLog.write('probe', (onChat ? '会话页' : '设备页') + '空闲 ' + silence
+        + 'ms，探测成功（' + (Date.now() - startedAt) + 'ms）');
     }).catch((error: Object) => {
       this.probeInFlight = false;
       const text: string = errorMessage(error);
-      const linkAlive: boolean = text.toLowerCase().indexOf('method') >= 0
-        || text.indexOf('不支持') >= 0 || text.toLowerCase().indexOf('unknown') >= 0;
-      if (linkAlive) {
-        // 主机不认识这个 RPC，但「有回包」就说明链路是通的
+      if (this.probeSaysLinkAlive(text)) {
         LinkLog.write('probe', '探测得到主机回包，链路正常');
         return;
       }
-      LinkLog.write('probe', '探测失败，判死链路');
+      LinkLog.write('probe', '探测失败，判死链路（phase=' + this.phase + '）：' + text);
       NetTrace.linkDeath();
-      this.markLinkSuspect('心跳探测无响应（静默 ' + Math.round(silence / 1000) + ' 秒）');
+      this.rebuildAfterProbeDeath('心跳探测无响应（静默 ' + Math.round(silence / 1000) + ' 秒）');
+    });
+  }
+
+  /**
+   * 探针判定链路死了之后的重建动作。
+   * 会话页有 relay 就走正常判死路径（会保住待恢复的会话）；没有 relay（设备页/半开）就直接重建。
+   */
+  private rebuildAfterProbeDeath(reason: string): void {
+    const relay: RelayTransport | undefined = this.activeRelay;
+    if (this.phase === PHASE_CHAT && relay !== undefined) {
+      this.markLinkSuspect(reason);
+      return;
+    }
+    this.forceReconnectNow(reason);
+  }
+
+  /**
+   * 不等退避，直接推倒重连（探针确认链路已死时用）。
+   * 与 retryNow 的区别：这里不看「用户是不是停在主机列表」——那条连接已经是假的，
+   * 继续留着一个死 core 只会让人以为还连着。
+   */
+  private forceReconnectNow(reason: string): void {
+    const target: string = this.lastDeviceId;
+    const wasChat: boolean = this.phase === PHASE_CHAT;
+    if (wasChat && this.currentSessionId.length > 0) {
+      this.pendingResumeSessionId = this.currentSessionId;
+    }
+    LinkLog.write('retry', '强制重建（' + reason + '）phase=' + this.phase
+      + ' target=' + (target.length > 0 ? target : '—'));
+    this.pushLinkEvent('链路已死，重建连接：' + reason);
+    this.teardownConnection();
+    if (target.length === 0) {
+      this.phase = PHASE_DEVICES;
+      this.reconnecting = false;
+      this.reconnectStatus = '';
+      this.errorMsg = '连接已失效，请重新选择主机连接。';
+      this.notify();
+      return;
+    }
+    if (wasChat) {
+      this.phase = PHASE_CHAT;
+      this.reconnecting = true;
+    }
+    this.reconnectAttempt = 0;
+    this.longRetryMode = false;
+    this.autoRecovering = true;
+    this.reconnecting = true;
+    this.errorMsg = '';
+    this.reconnectStatus = '链路已失效，正在重建连接…';
+    this.notify();
+    this.connectDevice(target).catch((error: Error) => {
+      LinkLog.write('retry', '强制重建失败');
     });
   }
 
@@ -5406,13 +5514,9 @@ export class AppRuntime {
     this.retryNow('net-available');
   }
 
-  /** 回前台：补一次网络状态查询，并对已有连接做一次链路体检。 */
+  /** 回前台：补一次网络状态查询，并**无条件**对已有连接做一次探针体检。 */
   onAppForeground(): void {
-    const wasBackground: boolean = this.appBackground;
     this.appBackground = false;
-    if (!wasBackground) {
-      return;
-    }
     // 人已经回来了，通知栏那条提醒就没用了；卡片本身还在会话里。
     this.cancelAttentionNotice();
     LinkLog.write('life', '回前台（phase=' + this.phase + ' reconnecting=' + this.reconnecting
@@ -5421,20 +5525,52 @@ export class AppRuntime {
     if (monitor !== undefined) {
       monitor.refreshDefaultNet();
     }
-    const relay: RelayTransport | undefined = this.activeRelay;
-    if (relay !== undefined && this.phase === PHASE_CHAT) {
-      const silence: number = relay.linkSilenceMs();
-      logInfo('runtime: 回前台，链路静默 ' + silence + 'ms，触发体检');
-      // 后台待久了 socket 基本都是死的，而且不报 close：静默超阈值直接判死重连，
-      // 别再让它慢慢等 90 秒看门狗（用户以为「连上了但点不动」）。
-      if (silence >= AppRuntime.LINK_STALE_MS) {
-        this.markLinkSuspect('回前台时链路已静默 ' + Math.round(silence / 1000) + ' 秒');
-        return;
-      }
-      relay.recheckLink();
+    this.probeLinkOnForeground();
+  }
+
+  /**
+   * 回前台无条件探针：只要有 core 就发一次 `harness.transport.describe`（6 秒超时）。
+   *
+   * 为什么必须无条件：以前这里只在「phase===CHAT 且静默超 45 秒」时判死，其余情况靠
+   * `relay.recheckLink()`；而 recheckLink 依赖 socket 自己报错，半开时它永远不报，
+   * App 就停在「看着连着、其实点不动」的假连接上——线上「得杀掉重开才能恢复」就是它。
+   */
+  private probeLinkOnForeground(): void {
+    if (this.foregroundProbeInFlight) {
       return;
     }
-    this.retryNow('foreground');
+    const core: RemoteClientCore | undefined = this.core;
+    if (core === undefined) {
+      // 没有 core 就没什么可探的：补一次「立即重连」（用户可能停在会话页看着「重连中」）
+      this.retryNow('foreground');
+      return;
+    }
+    if (Date.now() - this.lastForegroundProbeAt < 3000) {
+      return;   // onPageShow 可能连发，3 秒内只探一次
+    }
+    this.lastForegroundProbeAt = Date.now();
+    const relay: RelayTransport | undefined = this.activeRelay;
+    const silence: number = relay !== undefined ? relay.linkSilenceMs() : -1;
+    // 已经静默超阈值的旧链路别让它白等 6 秒：给 3 秒，超时立刻判死
+    const timeoutMs: number = silence >= AppRuntime.LINK_STALE_MS ? 3000 : 6000;
+    this.foregroundProbeInFlight = true;
+    const startedAt: number = Date.now();
+    core.rpc('harness.transport.describe', {}, timeoutMs, 'probe-fg').then(() => {
+      this.foregroundProbeInFlight = false;
+      LinkLog.write('probe', '回前台探针成功（' + (Date.now() - startedAt) + 'ms，静默 ' + silence
+        + 'ms，phase=' + this.phase + '）');
+    }).catch((error: Object) => {
+      this.foregroundProbeInFlight = false;
+      const text: string = errorMessage(error);
+      if (this.probeSaysLinkAlive(text)) {
+        LinkLog.write('probe', '回前台探针得到主机回包，链路正常');
+        return;
+      }
+      LinkLog.write('probe', '回前台探针失败（' + (Date.now() - startedAt) + 'ms），判死重建：' + text);
+      NetTrace.linkDeath();
+      this.pushLinkEvent('回前台探针无响应，重建连接');
+      this.rebuildAfterProbeDeath('回前台探针无响应（' + text + '）');
+    });
   }
 
   /**
@@ -5473,7 +5609,9 @@ export class AppRuntime {
     }
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
+    this.longRetryMode = false;
     this.reconnectExhausted = false;
+    this.longRetryMode = false;
     // 网络条件刚变好时的这一次叫「恢复尝试」：失败也要继续退避，不能一发定生死
     this.autoRecovering = true;
     LinkLog.write('retry', '立即重连（' + reason + '）phase=' + this.phase + ' target=' + target);
@@ -5904,6 +6042,13 @@ export class AppRuntime {
     rows.push('重连：' + (this.reconnecting
       ? (this.reconnectStatus.length > 0 ? this.reconnectStatus : '进行中')
       : '无'));
+    // 假连接体检：一眼看出「是不是看着连着、其实一条帧都没收到」
+    const silenceSec: number = relay !== undefined ? Math.round(relay.silenceMs() / 1000) : -1;
+    rows.push('体检：' + (silenceSec < 0 ? '没有下行帧记录' : silenceSec + ' 秒前收到下行帧')
+      + ' · 本轮重连 ' + this.reconnectAttempt + ' 次'
+      + (this.longRetryMode ? '（长退避）' : '')
+      + ' · 累计 ' + NetTrace.stats().autoReconnects + ' 次'
+      + ' · 下次重试 ' + this.nextRetryText());
     // 打点：把「慢在哪一段」量化，用户复现时直接读这两行回报，
     // 不用再让他去电脑上抓 hilog（TURN 下 session/list 与 session/follow 的耗时最可疑）。
     const trace: string = NetTrace.summaryLine();
@@ -6195,6 +6340,7 @@ export class AppRuntime {
   cancelReconnect(): void {
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
+    this.longRetryMode = false;
     this.reconnectStatus = '';
     this.reconnecting = false;
     this.reconnectExhausted = false;

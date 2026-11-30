@@ -37,6 +37,8 @@ export class BotNotice {
 /** 会话里的一行：用户 / 机器人发言 / 事件。 */
 export class BotRow {
   id: string = '';
+  /** 这一行在本页里的稳定序号（1 起）：ForEach 的 key 用它，别用 id（主机常给空串）。 */
+  seq: number = 0;
   kind: string = '';
   text: string = '';
   name: string = '';
@@ -560,12 +562,16 @@ export function parseBotRows(value: Record<string, Object>): BotRow[] {
   if (items === undefined) {
     return out;
   }
-  for (const item of items) {
-    const raw: Record<string, Object> | undefined = asRecord(item);
+  for (let index = 0; index < items.length; index++) {
+    const raw: Record<string, Object> | undefined = asRecord(items[index]);
     if (raw === undefined) {
       continue;
     }
     const row: BotRow = new BotRow();
+    // 稳定序号：主机给了就用（翻页也一致），没给就用本页下标。
+    // 只用来做 ForEach 的 key 里的第一段，别拿去当业务 id。
+    const hostSeq: number = jsonNum(raw, 'seq', 0);
+    row.seq = hostSeq > 0 ? hostSeq : index + 1;
     row.id = jsonStr(raw, 'id', '');
     row.kind = jsonStr(raw, 'kind', '');
     row.text = jsonStr(raw, 'text', '');

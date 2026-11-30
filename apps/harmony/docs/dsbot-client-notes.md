@@ -235,10 +235,34 @@ PDFKit 规定「后续调用 `loadDocument` 前必须先 `releaseDocument`」。
 ## 13. 客户端的两个隐形上限
 
 - **单文件 2.9 MB**：`services/FilePicker.ets` 的 `MAX_FILE_BYTES = 3_000_000`。
-  远端单条安全消息上限 4 MiB、base64 约 ×1.37，主机 `stage-file` 本身允许 16MB——
-  是通道先卡住。超限的文件在 `pickFiles()` 里记进 `skipped`，界面提示「文件超过上限，已跳过：名字 · 上限 2.9 MB」。
+  远端单条消息上限 4 MiB，base64 膨胀 4/3 → 4,000,000 字节 ≈ 3.82 MiB，**余量只有 4.6%**；
+  主机 `stage-file` 自己允许 16MB，先卡住的是这条通道。
+  超限的文件由 `readPickedFile()` 带上原因（`tooLarge` / `unreadable`）和实际大小记进
+  `FilePickOutcome.skipped`，界面提示「共 N 个文件未能加入：a（5.0 MB）· b（1.0 MB）（1 个超过 2.9 MB 上限）」。
+  **界面上的 MB 数是拿常量现算的**（`MAX_FILE_BYTES / 1024 / 1024`），改常量不会再出现文案对不上。
 - **轮询 2 秒**：会话页在线时 2 秒一次；退到后台降到 8 秒；`phase` 离开会话页或断网
   直接停（`ensureBotPolling()` 在每次 `notify()` 时收敛）。
+
+## 14. 连接保活：别信「事件来了就说明还连着」
+
+线上反馈最多的一条是「用着用着点不动，杀掉 App 重开才好」。根因是**假连接**：
+链路半开时 WebSocket 不报 close，界面照常显示「已连接」，任何依赖 close/foreground 事件
+的逻辑都不会触发。补的三处（都在 `services/AppRuntime.ets`）：
+
+- **回前台无条件探针**（`probeLinkOnForeground`）：只要有 `core` 就发一次
+  `harness.transport.describe`（6 秒超时；静默已超 45 秒的旧链路给 3 秒）。
+  失败 → `rebuildAfterProbeDeath`：会话页走正常判死（保住待恢复会话），
+  设备页直接 `forceReconnectNow` 推倒重连。**不再只在 `phase===CHAT` 时体检**。
+- **设备列表页也探测**：`onProbeTick` 以前 `phase !== PHASE_CHAT` 直接 return，
+  但从会话页退回列表时连接是保持的，那边根本没有下行流量，半开就是死。
+  现在 `phase===devices` 也探，间隔放宽到 60 秒（`DEVICE_PROBE_IDLE_MS`）。
+- **重连永不放弃**：退避从 6 档 `[1,2,4,8,15,30]s` 扩成
+  `[1,2,4,8,15,30,60,120,240,300]s`，快速档用完后进「长退避模式」
+  （`longRetryMode`，30s/60s/120s/240s，封顶 5 分钟），**只有授权类错误才停**
+  （`verdict.stopAutoReconnect`：4001/4003）。用户把手机揣兜里一小时再拿出来也能自己连上。
+- **诊断面板三项**（`diagnosticsLines()` 的「体检」行）：距离上次收到下行帧多少秒、
+  本轮重连第几次（含是否长退避、累计次数）、下次重试倒计时（`nextRetryText()`）。
+  这三个数字放一起，一眼就能判断「是假连接还是主机慢」。
 
 ## 附：已知的主机侧缺口（客户端已就绪，等主机补）
 

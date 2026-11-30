@@ -21,16 +21,23 @@ export class PickedFile {
 
 /**
  * 原始字节上限。
- * 远端单条安全消息上限 4 MiB，base64 约 ×1.37，再留文件名与 RPC 封装余量：
- * 3,000,000 字节 ≈ 2.9 MB → base64 约 3.9 MiB，贴近上限但能过（实测再调）。
+ * 远端单条消息上限 4 MiB（Noise 分片 48 KiB/片），base64 膨胀 4/3，再加上文件名与 RPC 封装：
+ * 3,000,000 字节 → base64 约 4.0 MB（3.82 MiB），贴在 4 MiB 之下，余量约 5%。
  * 主机 stage-file 本身允许 16MB，是通道限制先卡住。
  */
 export const MAX_FILE_BYTES: number = 3000000;
 
-/** 被跳过的一个文件（超限/读不出来）。 */
+/** 跳过原因：超过客户端单文件上限。 */
+export const SKIP_TOO_LARGE: string = 'tooLarge';
+/** 跳过原因：读不出来（权限/损坏/空文件）。 */
+export const SKIP_UNREADABLE: string = 'unreadable';
+
+/** 被跳过的一个文件（超限/读不出来），带原因和实际大小，调用方据此给用户一个准话。 */
 export class SkippedFile {
   name: string = '';
   bytes: number = 0;
+  /** SKIP_TOO_LARGE / SKIP_UNREADABLE */
+  reason: string = '';
 }
 
 /** 一次选择的结果：真正取到的文件 + 被跳过的文件。 */
@@ -48,63 +55,62 @@ export async function pickFiles(maxCount: number): Promise<FilePickOutcome> {
   const uris: string[] = await documentPicker.select(options);
   const outcome: FilePickOutcome = new FilePickOutcome();
   for (const uri of uris) {
-    const picked: PickedFile | undefined = readPickedFile(uri);
-    if (picked !== undefined) {
-      outcome.files.push(picked);
+    const result: PickReadResult = readPickedFile(uri);
+    if (result.picked !== undefined) {
+      outcome.files.push(result.picked);
       continue;
     }
-    // 读不出来（超限或损坏）也记下来，调用方要给用户提示
+    // 没拿到就一定要记下来：原因和实际大小都在 PickReadResult 里（不再为了取大小二次 open）
     const skipped: SkippedFile = new SkippedFile();
-    skipped.name = displayName(uri);
-    skipped.bytes = sizeOfUri(uri);
+    skipped.name = result.name;
+    skipped.bytes = result.bytes;
+    skipped.reason = result.reason.length > 0 ? result.reason : SKIP_UNREADABLE;
     outcome.skipped.push(skipped);
   }
   return outcome;
 }
 
-/** 读文件大小（失败返回 0）；跳过提示里要显示实际大小。 */
-function sizeOfUri(uri: string): number {
-  let file: fs.File | undefined = undefined;
-  try {
-    file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    return fs.statSync(file.fd).size;
-  } catch (error) {
-    return 0;
-  } finally {
-    if (file !== undefined) {
-      try {
-        fs.closeSync(file);
-      } catch (error) {
-      }
-    }
-  }
+/** `readPickedFile` 的结果：要么拿到文件，要么是带原因和大小、可以直接拿来提示用户的 skip。 */
+class PickReadResult {
+  picked: PickedFile | undefined = undefined;
+  name: string = '';
+  bytes: number = 0;
+  reason: string = '';
 }
 
-/** 按 URI 读字节并转 base64；读不到或超限返回 undefined（调用方负责提示）。 */
-function readPickedFile(uri: string): PickedFile | undefined {
+/** 按 URI 读字节并转 base64；超限或读不到都会带上原因返回（调用方负责提示）。 */
+function readPickedFile(uri: string): PickReadResult {
+  const out: PickReadResult = new PickReadResult();
+  out.name = displayName(uri);
   let file: fs.File | undefined = undefined;
   try {
     file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
     const stat: fs.Stat = fs.statSync(file.fd);
+    out.bytes = stat.size;
     if (stat.size > MAX_FILE_BYTES) {
+      out.reason = SKIP_TOO_LARGE;
       logWarn('file picker: 文件过大，已跳过');
-      return undefined;
+      return out;
     }
     const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
     const read: number = fs.readSync(file.fd, buffer);
     if (read <= 0) {
-      return undefined;
+      out.reason = SKIP_UNREADABLE;
+      return out;
     }
     const bytes: Uint8Array = new Uint8Array(buffer, 0, read);
     const helper: util.Base64Helper = new util.Base64Helper();
     const picked: PickedFile = new PickedFile();
-    picked.name = displayName(uri);
+    picked.name = out.name;
     picked.bytes = read;
     picked.base64 = helper.encodeToStringSync(bytes);
-    return picked;
+    out.picked = picked;
+    out.bytes = read;
+    return out;
   } catch (error) {
+    out.reason = SKIP_UNREADABLE;
     logWarn('file picker: 读取失败');
-    return undefined;
+    return out;
   } finally {
     if (file !== undefined) {
       try {

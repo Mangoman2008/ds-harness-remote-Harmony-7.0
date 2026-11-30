@@ -18,7 +18,7 @@ import { BotCatalogRow } from '../net/BotCatalog';
 import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
-import { ChatBubbleView, ChatDock, ChatMetrics } from './ChatKit';
+import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
@@ -10663,7 +10663,7 @@ struct Index {
             .width('100%')
             .padding(10)
             .backgroundColor(this.pal().card)
-            .borderRadius(10)
+            .borderRadius(14)
             .border({ width: 1, color: this.pal().border })
             .alignItems(HorizontalAlign.Start)
           }
@@ -10809,9 +10809,9 @@ struct Index {
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
             .fontSize(12)
-            .fontColor('#F85749')
+            .fontColor(this.pal().danger)
             .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-            .backgroundColor('rgba(248,87,73,0.12)')
+            .backgroundColor(this.pal().dangerSoft)
             .borderRadius(15)
             .margin({ right: 2 })
             .onClick(() => {
@@ -10858,16 +10858,18 @@ struct Index {
     .height('100%')
     .padding({ left: 14, right: 14, top: 14, bottom: 18 })
     .backgroundColor(this.pal().bg)
+    .transition(TransitionEffect.move(TransitionEdge.BOTTOM).animation({ duration: 220, curve: Curve.Friction }))
   }
 
   /** 收件箱：错过的提醒，点一条能跳回对应的 Bot / 群。 */
   @Builder
   BotInboxList() {
     if (this.botNoticesUi.length === 0) {
-      Text(this.tr('暂时没有新的提醒'))
-        .fontSize(this.fs(12))
-        .fontColor(this.pal().text3)
-        .width('100%')
+      EmptyState({
+        icon: $r('app.media.ic_menu'),
+        title: this.tr('暂时没有新的提醒'),
+        fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info
+      })
     } else {
       List({ space: 6 }) {
         ForEach(this.botNoticesUi, (notice: BotNotice) => {
@@ -10895,7 +10897,7 @@ struct Index {
             .width('100%')
             .padding(10)
             .backgroundColor(this.pal().card)
-            .borderRadius(10)
+            .borderRadius(14)
             .border({ width: 1, color: this.pal().border })
             .onClick(() => {
               if (notice.roomId.length > 0) {
@@ -10919,6 +10921,18 @@ struct Index {
   /** DS-Bot 目录：机器人 + 群聊。 */
   @Builder
   BotTeamList() {
+    if (!this.botsLoading && this.botBotsUi.length === 0 && this.botRoomsUi.length === 0) {
+      EmptyState({
+        icon: $r('app.media.ic_prompt'),
+        title: this.tr('还没有可用的 Bot'),
+        hint: this.tr('在主机上创建 Bot 或群之后，这里会列出来'),
+        actionLabel: this.tr('刷新'),
+        fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info,
+        onAction: () => {
+          this.openBotsOverlay();
+        }
+      })
+    }
     if (this.botsLoading) {
       Row({ space: 8 }) {
         LoadingProgress().width(16).height(16).color('#22D3EE')
@@ -11134,8 +11148,8 @@ struct Index {
       }
       .width('100%')
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-      .backgroundColor('rgba(34,211,238,0.10)')
-      .borderRadius(10)
+      .backgroundColor(this.pal().infoSoft)
+      .borderRadius(14)
     }
     // 等我处理的：审批 / 提问 / 交互卡片
     ForEach(this.botApprovalsUi, (row: BotApprovalRow) => {
@@ -11155,18 +11169,18 @@ struct Index {
         Row({ space: 8 }) {
           Text(this.tr('拒绝'))
             .fontSize(this.fs(12))
-            .fontColor('#F85749')
+            .fontColor(this.pal().danger)
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor('rgba(248,87,73,0.12)')
+            .backgroundColor(this.pal().dangerSoft)
             .borderRadius(8)
             .onClick(() => {
               this.runtime.answerBotApproval(row.id, false).catch(() => undefined);
             })
           Text(this.tr('允许一次'))
             .fontSize(this.fs(12))
-            .fontColor('#34D399')
+            .fontColor(this.pal().success)
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor('rgba(52,211,153,0.12)')
+            .backgroundColor(this.pal().successSoft)
             .borderRadius(8)
             .onClick(() => {
               this.runtime.answerBotApproval(row.id, true).catch(() => undefined);
@@ -11500,34 +11514,34 @@ struct Index {
           .width('100%')
           .padding({ left: 4, bottom: 2 })
         if (this.botTargetIdUi.length > 0) {
-          this.SettingsRow(this.tr('图'), '', false, () => {
+          KitButton({ label: this.tr('图'), icon: $r('app.media.ic_image'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             // 三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
             // 跨设备 ServiceCollaborationKit（与主会话共用 CollabMenu）
             this.collabForBotId = this.botTargetIdUi;
             this.collabForBot = this.botTargetIdUi.length > 0;
             this.botImageMenuOpen = true;
-          })
-          this.SettingsRow(this.tr('工作区'), '', false, () => {
+          }})
+          KitButton({ label: this.tr('工作区'), icon: $r('app.media.ic_attach_file'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.runtime.openBotWorkspaceBrowser().then(() => {
               this.showBrowser = true;
             }).catch((error: Error) => {
               promptAction.showToast({ message: this.tr('打不开工作区：') + error.message });
             });
-          })
-          this.SettingsRow(this.tr('上传'), '', false, () => {
+          }})
+          KitButton({ label: this.tr('上传'), icon: $r('app.media.ic_plus'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.sendBotFiles();
-          })
-          this.SettingsRow(this.tr('旁问'), '', false, () => {
+          }})
+          KitButton({ label: this.tr('旁问'), icon: $r('app.media.ic_prompt'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.runtime.sideOpen = !this.runtime.sideOpen;
             this.botSideOpenUi = this.runtime.sideOpen;
             this.runtime.notify();
-          })
+          }})
         } else {
-          this.SettingsRow(this.botInboxOpenUi ? this.tr('队伍') : this.tr('收件箱'), '', false, () => {
+          KitButton({ label: this.botInboxOpenUi ? this.tr('队伍') : this.tr('收件箱'), icon: $r('app.media.ic_menu'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.runtime.botInboxOpen = !this.runtime.botInboxOpen;
             this.botInboxOpenUi = this.runtime.botInboxOpen;
@@ -11535,27 +11549,27 @@ struct Index {
               this.runtime.loadBotInbox().catch(() => undefined);
             }
             this.runtime.notify();
-          })
-          this.SettingsRow(this.tr('设置'), '', false, () => {
+          }})
+          KitButton({ label: this.tr('设置'), icon: $r('app.media.ic_settings'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.botSettingsOpen = true;
-          })
+          }})
         }
-        this.SettingsRow(this.tr('刷新'), '', false, () => {
+        KitButton({ label: this.tr('刷新'), icon: $r('app.media.ic_refresh'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
           this.botMoreOpen = false;
           if (this.botTargetIdUi.length > 0) {
             this.runtime.loadBotPage(false).catch(() => undefined);
           } else {
             this.openBotsOverlay();
           }
-        })
-        this.SettingsRow(this.tr('收起'), '', false, () => {
+        }})
+        KitButton({ label: this.tr('收起'), icon: $r('app.media.ic_expand'), tone: 'danger', fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
           this.botMoreOpen = false;
           this.runtime.closeBotTarget();
           this.botsOpen = false;
           this.collabForBot = false;
           this.collabForBotId = '';
-        })
+        }})
       }
       .width('100%')
       .constraintSize({ maxWidth: 420 })

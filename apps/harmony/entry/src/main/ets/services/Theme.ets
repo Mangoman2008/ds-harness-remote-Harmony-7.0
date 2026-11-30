@@ -25,6 +25,18 @@ export class Palette {
   text2: string = '';
   /** Tertiary / hint text. */
   text3: string = '';
+  /** 语义色：危险（停止 / 拒绝 / 断线）。深浅色共用同一组，保证两边观感一致。 */
+  danger: string = '';
+  dangerSoft: string = '';
+  /** 语义色：成功（已连接 / 允许 / 运行正常）。 */
+  success: string = '';
+  successSoft: string = '';
+  /** 语义色：警告（待确认 / 超时 / 离线）。 */
+  warning: string = '';
+  warningSoft: string = '';
+  /** 语义色：信息（运行中 / 提示 / 强调）。 */
+  info: string = '';
+  infoSoft: string = '';
 }
 
 export function darkPalette(): Palette {
@@ -40,6 +52,14 @@ export function darkPalette(): Palette {
   p.text = '#EAF0FB';
   p.text2 = '#9AA5B8';
   p.text3 = '#6B7280';
+  p.danger = '#F85749';
+  p.dangerSoft = 'rgba(248,87,73,0.14)';
+  p.success = '#34D399';
+  p.successSoft = 'rgba(52,211,153,0.14)';
+  p.warning = '#F5A623';
+  p.warningSoft = 'rgba(245,166,35,0.14)';
+  p.info = '#22D3EE';
+  p.infoSoft = 'rgba(34,211,238,0.14)';
   return p;
 }
 
@@ -64,6 +84,14 @@ export function applyTint(p: Palette, tint: number, dark: boolean): Palette {
   out.text = p.text;
   out.text2 = p.text2;
   out.text3 = p.text3;
+  out.danger = p.danger;
+  out.dangerSoft = p.dangerSoft;
+  out.success = p.success;
+  out.successSoft = p.successSoft;
+  out.warning = p.warning;
+  out.warningSoft = p.warningSoft;
+  out.info = p.info;
+  out.infoSoft = p.infoSoft;
   if (tint === 1) {
     out.bg = dark ? '#05101F' : '#E2EBF6';
     out.panel = dark ? '#081A2E' : 'rgba(246,249,254,0.92)';
@@ -102,5 +130,13 @@ export function lightPalette(): Palette {
   p.text = '#1B2437';
   p.text2 = '#5B6478';
   p.text3 = '#98A1B3';
+  p.danger = '#E23D2E';
+  p.dangerSoft = 'rgba(226,61,46,0.12)';
+  p.success = '#1FA97B';
+  p.successSoft = 'rgba(31,169,123,0.12)';
+  p.warning = '#D78908';
+  p.warningSoft = 'rgba(215,137,8,0.12)';
+  p.info = '#0E9DBF';
+  p.infoSoft = 'rgba(14,157,191,0.12)';
   return p;
 }

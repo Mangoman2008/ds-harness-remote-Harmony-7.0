@@ -142,3 +142,109 @@ export struct ChatDock {
     .width('100%')
   }
 }
+
+/**
+ * 统一的列表/弹层按钮：图标 + 可选文字，固定 48 高、圆角 14、12 内距，支持危险态与禁用态。
+ * ⋯ 弹层、空状态动作都用它，避免再出现「裸文字链」和「各有各的圆角」。
+ */
+@Component
+export struct KitButton {
+  @Prop label: string = '';
+  @Prop icon: Resource = $r('app.media.ic_more');
+  /** normal | danger */
+  @Prop tone: string = 'normal';
+  @Prop enabledState: boolean = true;
+  @Prop fg: string = '';
+  @Prop bg: string = '';
+  @Prop stroke: string = '';
+  @Prop dangerFg: string = '';
+  @Prop dangerBg: string = '';
+  @Prop arrow: boolean = true;
+  onTap: () => void = () => {};
+
+  build() {
+    Row({ space: 12 }) {
+      Image(this.icon)
+        .width(20)
+        .height(20)
+        .fillColor(this.tone === 'danger' ? this.dangerFg : this.fg)
+      Text(this.label)
+        .fontSize(14)
+        .fontColor(this.tone === 'danger' ? this.dangerFg : this.fg)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.arrow) {
+        Text('›')
+          .fontSize(15)
+          .fontColor(this.tone === 'danger' ? this.dangerFg : this.fg)
+          .opacity(0.55)
+      }
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 14, right: 14 })
+    .backgroundColor(this.tone === 'danger' ? this.dangerBg : this.bg)
+    .borderRadius(14)
+    .border({ width: 1, color: this.stroke })
+    .opacity(this.enabledState ? 1 : 0.45)
+    .onClick(() => {
+      if (this.enabledState) {
+        this.onTap();
+      }
+    })
+  }
+}
+
+/**
+ * 统一空状态：图标 + 说明 + 可选动作。Bot 目录空、收件箱空、连接失败都用它。
+ */
+@Component
+export struct EmptyState {
+  @Prop icon: Resource = $r('app.media.ic_more');
+  @Prop title: string = '';
+  @Prop hint: string = '';
+  @Prop actionLabel: string = '';
+  @Prop fg: string = '';
+  @Prop text2: string = '';
+  @Prop accent: string = '';
+  onAction: () => void = () => {};
+
+  build() {
+    Column({ space: 10 }) {
+      Image(this.icon)
+        .width(40)
+        .height(40)
+        .fillColor(this.text2)
+        .opacity(0.55)
+      if (this.title.length > 0) {
+        Text(this.title)
+          .fontSize(14)
+          .fontColor(this.text2)
+          .textAlign(TextAlign.Center)
+      }
+      if (this.hint.length > 0) {
+        Text(this.hint)
+          .fontSize(12)
+          .fontColor(this.text2)
+          .opacity(0.8)
+          .textAlign(TextAlign.Center)
+          .maxLines(3)
+      }
+      if (this.actionLabel.length > 0) {
+        Text(this.actionLabel)
+          .fontSize(13)
+          .fontColor(this.accent)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(14)
+          .border({ width: 1, color: this.accent })
+          .onClick(() => {
+            this.onAction();
+          })
+      }
+    }
+    .width('100%')
+    .padding({ top: 44, bottom: 28 })
+    .alignItems(HorizontalAlign.Center)
+  }
+}

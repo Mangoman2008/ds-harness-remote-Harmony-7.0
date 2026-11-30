@@ -367,6 +367,16 @@ struct Index {
   @State previewSrc: string = '';
   /** 预览标题：data: 开头时不能拿整串 base64 当标题。 */
   @State previewTitle: string = '';
+  /** 文件预览的运行时状态镜像（overlay 直接读 runtime 字段不会重绘，跟 DS-Bot 面板同一个坑）。 */
+  @State filePreviewPathUi: string = '';
+  @State filePreviewTextUi: string = '';
+  @State filePreviewLoadingUi: boolean = false;
+  @State filePreviewErrorUi: string = '';
+  @State fileReadProgressUi: number = -1;
+  /** 3 秒没有新进展就判超时，别无限转圈。 */
+  @State filePreviewStalled: boolean = false;
+  private previewStallTimer: number = -1;
+  private previewProgressAt: number = 0;
   @State previewActive: boolean = false;
   @State previewScale: number = 1;
   @State previewOffsetX: number = 0;
@@ -951,6 +961,50 @@ struct Index {
       }
     }
     this.syncBotState();
+    this.syncFilePreview();
+  }
+
+  /** 把文件预览的运行时状态搬进 @State，overlay 才跟得上进度。 */
+  private syncFilePreview(): void {
+    const rt: AppRuntime = this.runtime;
+    if (this.filePreviewPathUi !== rt.filePreviewPath) {
+      this.filePreviewPathUi = rt.filePreviewPath;
+    }
+    if (this.filePreviewTextUi !== rt.filePreviewText) {
+      this.filePreviewTextUi = rt.filePreviewText;
+    }
+    if (this.filePreviewLoadingUi !== rt.filePreviewLoading) {
+      this.filePreviewLoadingUi = rt.filePreviewLoading;
+    }
+    if (this.filePreviewErrorUi !== rt.filePreviewError) {
+      this.filePreviewErrorUi = rt.filePreviewError;
+    }
+    if (this.fileReadProgressUi !== rt.fileReadProgress) {
+      this.fileReadProgressUi = rt.fileReadProgress;
+      this.previewProgressAt = Date.now();
+    }
+  }
+
+  /** 预览开始时盯进度：3 秒没变化就标记超时。 */
+  private watchPreviewProgress(): void {
+    if (this.previewStallTimer >= 0) {
+      clearInterval(this.previewStallTimer);
+    }
+    this.previewStallTimer = setInterval(() => {
+      if (!this.filePreviewLoadingUi) {
+        this.filePreviewStalled = false;
+        if (this.previewStallTimer >= 0) {
+          clearInterval(this.previewStallTimer);
+          this.previewStallTimer = -1;
+        }
+        return;
+      }
+      if (this.previewProgressAt > 0 && Date.now() - this.previewProgressAt > 3000) {
+        this.filePreviewStalled = true;
+        clearInterval(this.previewStallTimer);
+        this.previewStallTimer = -1;
+      }
+    }, 1000);
   }
 
   /**
@@ -9437,6 +9491,9 @@ struct Index {
    * 其它按文本预览。
    */
   private openFilePreview(path: string): void {
+    this.filePreviewStalled = false;
+    this.previewProgressAt = Date.now();
+    this.watchPreviewProgress();
     const lower: string = path.toLowerCase();
     const isOffice: boolean = AppRuntime.isOfficePath(path);
     const isPdf: boolean = lower.endsWith('.pdf');
@@ -9786,13 +9843,13 @@ struct Index {
       Column({ space: 8 }) {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
-            Text(this.runtime.filePreviewPath.substring(this.runtime.filePreviewPath.lastIndexOf('/') + 1))
+            Text(this.filePreviewPathUi.substring(this.filePreviewPathUi.lastIndexOf('/') + 1))
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.pal().text)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.runtime.filePreviewPath)
+            Text(this.filePreviewPathUi)
               .fontSize(this.fs(10))
               .fontColor(this.pal().text3)
               .maxLines(1)
@@ -9823,14 +9880,39 @@ struct Index {
         }
         .width('100%')
 
-        if (this.runtime.filePreviewLoading) {
+        if (this.filePreviewLoadingUi && this.filePreviewStalled) {
+          Column({ space: 8 }) {
+            Text(this.tr('读取超时：主机 3 秒没有返回数据'))
+              .fontSize(this.fs(12))
+              .fontColor('#F85749')
+            Row({ space: 10 }) {
+              Text(this.tr('重试'))
+                .fontSize(this.fs(12))
+                .fontColor('#22D3EE')
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .backgroundColor('rgba(34,211,238,0.12)')
+                .borderRadius(9)
+                .onClick(() => {
+                  this.openFilePreview(this.filePreviewPathUi);
+                })
+              Text(this.tr('关闭'))
+                .fontSize(this.fs(12))
+                .fontColor(this.pal().text3)
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .backgroundColor(this.pal().chip)
+                .borderRadius(9)
+                .onClick(() => { this.filePreviewOpen = false; })
+            }
+          }
+          .padding({ top: 12, bottom: 12 })
+        } else if (this.filePreviewLoadingUi) {
           Row({ space: 8 }) {
             LoadingProgress()
               .width(16)
               .height(16)
               .color('#22D3EE')
-            Text(this.runtime.fileReadProgress >= 0
-              ? this.tr('读取中…') + ' ' + Math.round(this.runtime.fileReadProgress * 100) + '%'
+            Text(this.fileReadProgressUi >= 0
+              ? this.tr('读取中…') + ' ' + Math.round(this.fileReadProgressUi * 100) + '%'
               : this.tr('读取中…'))
               .fontSize(this.fs(12))
               .fontColor(this.pal().text2)
@@ -9854,14 +9936,14 @@ struct Index {
             .fontSize(this.fs(12))
             .fontColor('#F85749')
             .padding({ top: 12, bottom: 12 })
-        } else if (this.runtime.filePreviewError.length > 0) {
-          Text(this.runtime.filePreviewError)
+        } else if (this.filePreviewErrorUi.length > 0) {
+          Text(this.filePreviewErrorUi)
             .fontSize(this.fs(12))
             .fontColor('#F85749')
             .padding({ top: 12, bottom: 12 })
         } else {
           Scroll() {
-            Text(this.runtime.filePreviewText)
+            Text(this.filePreviewTextUi)
               .fontSize(this.fs(11))
               .fontColor(this.pal().text)
               .fontFamily('monospace')

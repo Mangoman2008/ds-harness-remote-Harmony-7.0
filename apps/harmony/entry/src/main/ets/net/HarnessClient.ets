@@ -6,6 +6,7 @@ import { util } from '@kit.ArkTS';
 import { HostPluginBundle, readPluginInventory } from './PluginInventory';
 import { parsePluginSettings } from './PluginSettings';
 import { NetTrace } from '../util/NetTrace';
+import { LinkLog } from '../services/LinkLog';
 
 /** 工作区 Git 改动的一项（`workspace.git.status`）。 */
 export class WorkspaceGitFile {
@@ -172,6 +173,12 @@ class AssistantStreamState {
  */
 /** 主机 workspaceFiles/readBytes 的单次读取上限（2 MiB）。 */
 const MAX_READ_BYTES: number = 2097152;
+/**
+ * 预览分块大小。
+ * 远端单帧有体积上限，2 MiB 块 base64 后约 2.7 MB 容易顶到上限（表现为读不回来），
+ * 先降到 256 KiB；稳了可以再试 512 KiB。调这里就够了。
+ */
+export const PREVIEW_CHUNK_BYTES: number = 256 * 1024;
 
 export class HarnessAlphaClient {
   private core: RemoteClientCore;
@@ -795,8 +802,12 @@ export class HarnessAlphaClient {
       }
       // 主机 workspaceFiles/stat 回的是 bytes（不是 size）；两个都认，免得 0 字节误判
       const bytes: number = jsonNum(root, 'bytes', 0);
-      return bytes > 0 ? bytes : jsonNum(root, 'size', 0);
+      const total: number = bytes > 0 ? bytes : jsonNum(root, 'size', 0);
+      LinkLog.write('ws', 'stat path=' + path + ' bytes=' + total
+        + ' version=' + jsonStr(root, 'version', ''));
+      return total;
     } catch (error) {
+      LinkLog.write('ws', 'stat failed path=' + path + ' ' + (error instanceof Error ? error.message : String(error)));
       return 0;
     }
   }
@@ -818,7 +829,7 @@ export class HarnessAlphaClient {
       throw new Error('文件 ' + Math.round(size / 1024 / 1024) + ' MB，超过本机能预览的上限 '
         + Math.round(maxBytes / 1024 / 1024) + ' MB');
     }
-    const chunk: number = MAX_READ_BYTES - 1;
+    const chunk: number = Math.min(MAX_READ_BYTES - 1, PREVIEW_CHUNK_BYTES);
     const out: Uint8Array = new Uint8Array(size);
     const helper: util.Base64Helper = new util.Base64Helper();
     let offset: number = 0;
@@ -832,9 +843,17 @@ export class HarnessAlphaClient {
         'path': path,
         'options': options
       };
-      const value: Object = await this.callValue('workspaceFiles/readBytes', args);
+      LinkLog.write('ws', 'read offset=' + offset + ' limit=' + length);
+      let value: Object;
+      try {
+        value = await this.callValue('workspaceFiles/readBytes', args);
+      } catch (error) {
+        LinkLog.write('ws', 'read failed offset=' + offset + ' ' + (error instanceof Error ? error.message : String(error)));
+        throw new Error(error instanceof Error ? error.message : String(error));
+      }
       const root: Record<string, Object> | undefined = asRecord(value);
       const data: string = root !== undefined ? jsonStr(root, 'data', '') : '';
+      LinkLog.write('ws', 'read offset=' + offset + ' -> ' + data.length + ' base64 chars');
       if (data.length === 0) {
         throw new Error('第 ' + (Math.floor(offset / chunk) + 1) + ' 块没读到数据');
       }

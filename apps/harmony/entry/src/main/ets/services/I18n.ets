@@ -74,6 +74,8 @@ function buildEnglish(): Map<string, string> {
   map.set('连接', 'Connect');
   map.set('改名', 'Rename');
   map.set('重试', 'Retry');
+  map.set('这个类型暂不支持预览，请到电脑上打开', 'This file type cannot be previewed here; open it on the computer');
+  map.set('图片预览失败：', 'Could not preview the image: ');
   // —— 设备页 ——
   map.set('DSH主机列表', 'DSH hosts');
   map.set('选一台主机，继续上次的工作', 'Pick a host and pick up where you left off');
@@ -479,6 +481,8 @@ function buildEnglish(): Map<string, string> {
   map.set('图片预览', 'Image');
   map.set('读取超时：主机 3 秒没有返回数据', 'Read timed out: the host sent nothing for 3 seconds');
   map.set('重试', 'Retry');
+  map.set('这个类型暂不支持预览，请到电脑上打开', 'This file type cannot be previewed here; open it on the computer');
+  map.set('图片预览失败：', 'Could not preview the image: ');
   map.set('打不开相册：', 'Could not open the gallery: ');
   map.set('主机通道还不允许传文件（缺 stage-file 放行），需要主机侧启用',
     'The host channel does not allow file uploads yet (stage-file is not allowed); the host must enable it');

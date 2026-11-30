@@ -820,7 +820,7 @@ export class HarnessAlphaClient {
    * onProgress(已读字节, 总字节) 用来在界面上显示进度。
    */
   async readFileBytesChunked(sessionId: string, path: string, maxBytes: number,
-    onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
+    onProgress?: (done: number, total: number) => void, prefixBytes: number = 0): Promise<Uint8Array> {
     const size: number = await this.workspaceFileSize(sessionId, path);
     if (size <= 0) {
       throw new Error('读不到文件大小（主机没返回 stat.bytes）');
@@ -829,12 +829,14 @@ export class HarnessAlphaClient {
       throw new Error('文件 ' + Math.round(size / 1024 / 1024) + ' MB，超过本机能预览的上限 '
         + Math.round(maxBytes / 1024 / 1024) + ' MB');
     }
+    // prefixBytes > 0 表示只读前一段（大文本只看开头，别等整份读完）
+    const readLength: number = prefixBytes > 0 ? Math.min(size, prefixBytes) : size;
     const chunk: number = Math.min(MAX_READ_BYTES - 1, PREVIEW_CHUNK_BYTES);
-    const out: Uint8Array = new Uint8Array(size);
+    const out: Uint8Array = new Uint8Array(readLength);
     const helper: util.Base64Helper = new util.Base64Helper();
     let offset: number = 0;
-    while (offset < size) {
-      const length: number = Math.min(chunk, size - offset);
+    while (offset < readLength) {
+      const length: number = Math.min(chunk, readLength - offset);
       const options: Record<string, Object> = {};
       const range: Record<string, Object> = { 'offset': offset, 'length': length };
       options['range'] = range;
@@ -865,10 +867,10 @@ export class HarnessAlphaClient {
       out.set(bytes, offset);
       offset += length;
       if (onProgress !== undefined) {
-        onProgress(offset, size);
+        onProgress(offset, readLength);
       }
     }
-    logInfo('workspaceFiles readBytes chunked ok bytes=' + size);
+    logInfo('workspaceFiles readBytes chunked ok bytes=' + readLength + '/' + size);
     return out;
   }
 

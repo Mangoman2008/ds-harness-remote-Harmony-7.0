@@ -7963,8 +7963,7 @@ struct Index {
                   this.runtime.browseDirectory(full);
                   return;
                 }
-                this.filePreviewOpen = true;
-                this.openFilePreview(full);
+                this.routeFilePreview(full, entry.size);
               })
             }
           }, (entry: DirectoryEntry) => entry.path.length > 0 ? entry.path : entry.name)
@@ -9490,6 +9489,63 @@ struct Index {
    * 点开一个文件：PDF 交给系统 PDF Kit；Office 文档先让主机渲染成 PDF 再看；
    * 其它按文本预览。
    */
+  /**
+   * 按扩展名分流：文本/图片/PDF 才预览，Office 先探测主机能力，
+   * 其它类型不读任何数据、只提示去电脑上打开。
+   */
+  private routeFilePreview(path: string, size: number): void {
+    if (AppRuntime.isImagePath(path)) {
+      this.previewImageFile(path);
+      return;
+    }
+    const ext: string = AppRuntime.extOf(path);
+    if (ext === 'pdf') {
+      this.filePreviewOpen = true;
+      this.openFilePreview(path);
+      return;
+    }
+    if (AppRuntime.isOfficePath(path)) {
+      // 探测失败不阻塞：拿不到 officeKit 就按「不支持」提示
+      this.runtime.officePreviewAvailable().then((ok: boolean) => {
+        if (ok) {
+          this.filePreviewOpen = true;
+          this.openFilePreview(path);
+          return;
+        }
+        const officeName: string = path.substring(path.lastIndexOf('/') + 1);
+        promptAction.showToast({
+          message: this.tr('这个类型暂不支持预览，请到电脑上打开') + '\n' + officeName,
+          duration: 4000
+        });
+      }).catch(() => undefined);
+      return;
+    }
+    if (AppRuntime.isTextPath(path)) {
+      this.filePreviewOpen = true;
+      this.openFilePreview(path);
+      return;
+    }
+    // 其它类型：不读数据，给文件名 + 大小 + 指引
+    const name: string = path.substring(path.lastIndexOf('/') + 1);
+    const sizeText: string = size > 0 ? AppRuntime.sizeText(size) : '';
+    promptAction.showToast({
+      message: this.tr('这个类型暂不支持预览，请到电脑上打开') + '\n' + name
+        + (sizeText.length > 0 ? ' · ' + sizeText : ''),
+      duration: 4000
+    });
+  }
+
+  /** 图片文件：读字节拼成 data URL，走现有图片预览。 */
+  private previewImageFile(path: string): void {
+    const name: string = path.substring(path.lastIndexOf('/') + 1);
+    this.runtime.readImagePreviewUrl(path).then((url: string) => {
+      this.filePreviewOpen = true;
+      this.openPreview(url, name);
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.tr('图片预览失败：') + error.message });
+    });
+  }
+
   private openFilePreview(path: string): void {
     this.filePreviewStalled = false;
     this.previewProgressAt = Date.now();

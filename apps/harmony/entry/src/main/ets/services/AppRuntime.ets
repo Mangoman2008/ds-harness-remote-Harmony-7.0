@@ -2238,6 +2238,63 @@ export class AppRuntime {
 
   /** 读主机上的文件字节（不转文本），给 PDF 这类需要二进制的内容用。 */
   /** 这个扩展名是不是 Office 文档（主机侧渲染成 PDF 再看）。 */
+  /** 文本预览最多读 512 KiB（超了只显示前缀）。 */
+  static readonly PREVIEW_MAX_TEXT_BYTES: number = 512 * 1024;
+
+  /** 能直接当文本看的扩展名（无扩展名也当文本）。 */
+  private static readonly TEXT_EXTS: string[] = [
+    'txt', 'log', 'md', 'json', 'yaml', 'yml', 'ini', 'conf', 'cfg', 'csv', 'tsv',
+    'sh', 'bash', 'zsh', 'py', 'js', 'ts', 'ets', 'java', 'kt', 'c', 'cpp', 'h', 'hpp',
+    'rs', 'go', 'rb', 'php', 'sql', 'html', 'css', 'xml', 'toml'
+  ];
+
+  /** 能直接当图片看的扩展名。 */
+  private static readonly IMAGE_EXTS: string[] = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
+
+  /** 文件扩展名（小写，不含点）；无扩展名返回空串。 */
+  static extOf(path: string): string {
+    const name: string = path.substring(path.lastIndexOf('/') + 1);
+    const dot: number = name.lastIndexOf('.');
+    return dot <= 0 ? '' : name.substring(dot + 1).toLowerCase();
+  }
+
+  static isTextPath(path: string): boolean {
+    const ext: string = AppRuntime.extOf(path);
+    return ext.length === 0 || AppRuntime.TEXT_EXTS.indexOf(ext) >= 0;
+  }
+
+  static isImagePath(path: string): boolean {
+    return AppRuntime.IMAGE_EXTS.indexOf(AppRuntime.extOf(path)) >= 0;
+  }
+
+  /** 主机能不能把 Office 渲染成 PDF（officeKit/officeToPdf）；失败就按不支持处理。 */
+  async officePreviewAvailable(): Promise<boolean> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    if (harness === undefined) {
+      return false;
+    }
+    try {
+      await harness.officeGeneration();
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** 读一张工作区图片，拼成 data URL 交给现有图片预览。 */
+  async readImagePreviewUrl(path: string): Promise<string> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const scope: string = this.browseScope.length > 0 ? this.browseScope : this.currentSessionId;
+    if (harness === undefined || scope.length === 0) {
+      throw new Error('还没连上会话');
+    }
+    const base64: string = await harness.readFileBase64(scope, path);
+    const ext: string = AppRuntime.extOf(path);
+    const mime: string = ext === 'png' ? 'image/png' : (ext === 'gif' ? 'image/gif'
+      : (ext === 'webp' ? 'image/webp' : (ext === 'bmp' ? 'image/bmp' : 'image/jpeg')));
+    return 'data:' + mime + ';base64,' + base64;
+  }
+
   static isOfficePath(path: string): boolean {
     const lower: string = path.toLowerCase();
     return ['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.rtf', '.csv']
@@ -2272,7 +2329,7 @@ export class AppRuntime {
    * 读主机文件的完整字节：走分块读取，大文件也能预览。
    * 超过上限直接报错，不把手机内存耗光。
    */
-  async readFileBuffer(path: string, scope: string = ''): Promise<ArrayBuffer> {
+  async readFileBuffer(path: string, scope: string = '', prefixBytes: number = 0): Promise<ArrayBuffer> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     const sessionId: string = scope.length > 0 ? scope : this.currentSessionId;
     if (harness === undefined || sessionId.length === 0) {
@@ -2285,7 +2342,7 @@ export class AppRuntime {
         AppRuntime.FILE_PREVIEW_LIMIT, (done: number, total: number) => {
           this.fileReadProgress = total > 0 ? done / total : 0;
           this.notify();
-        });
+        }, prefixBytes);
       return bytes.buffer as ArrayBuffer;
     } finally {
       this.fileReadProgress = -1;
@@ -2301,10 +2358,19 @@ export class AppRuntime {
     this.filePreviewLoading = true;
     this.notify();
     try {
-      // 文本预览也走分块读：日志/长文本动辄几 MB，整块读会被主机 2 MiB 上限挡掉
-      const bytes: Uint8Array = await this.readFileBuffer(path, scope).then((buffer: ArrayBuffer) => {
-        return new Uint8Array(buffer);
-      });
+      // 文本预览也走分块读；超过 512 KiB 只读前缀，别等整份读完再截断
+      const harness: HarnessAlphaClient | undefined = this.harness;
+      const scopeId: string = scope.length > 0 ? scope : this.currentSessionId;
+      let total: number = 0;
+      if (harness !== undefined && scopeId.length > 0) {
+        total = await harness.workspaceFileSize(scopeId, path);
+      }
+      const limit: number = AppRuntime.PREVIEW_MAX_TEXT_BYTES;
+      const capped: boolean = total > limit;
+      const bytes: Uint8Array = await this.readFileBuffer(path, scope, capped ? limit : 0)
+        .then((buffer: ArrayBuffer) => {
+          return new Uint8Array(buffer);
+        });
       // 二进制文件会解出大量 NUL，直接给个提示，别把乱码糊到屏幕上
       let nulCount: number = 0;
       const probe: number = Math.min(bytes.length, 4096);
@@ -2323,6 +2389,9 @@ export class AppRuntime {
       let text: string = decoder.decodeToString(bytes);
       if (text.length > 200000) {
         text = text.substring(0, 200000) + '\n\n…（内容超过 20 万字符，已截断）';
+      }
+      if (capped) {
+        text = text + '\n\n……仅显示前 512 KB，完整文件请在电脑上查看';
       }
       this.filePreviewText = text;
     } catch (error) {

@@ -8912,7 +8912,12 @@ struct Index {
           this.closeDrawer();
         })
       Column() {
-        this.SessionsPanelBody()
+        this.SessionsSegmentBar()
+        if (this.sessionsSegment === 'sessions') {
+          this.SessionsPanelBody()
+        } else {
+          this.BotSegmentPanel()
+        }
       }
       .width(this.drawerWidthVp())
       .height('100%')

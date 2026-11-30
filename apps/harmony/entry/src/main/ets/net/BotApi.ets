@@ -47,6 +47,8 @@ export class BotRow {
   live: boolean = false;
   imageCount: number = 0;
   imageRefs: string[] = [];
+  /** 附件文件名（主机 send 带 files 时，行里会有 files/attachments）。 */
+  fileNames: string[] = [];
 }
 
 /** 队伍里的一张待办/卡片（来自 state）。 */
@@ -179,11 +181,27 @@ export class BotApi {
     return jsonStr(value, 'id', '');
   }
 
-  /** 发一条消息（sessionId 是 Bot 私聊段或群的 sessionId，images 是 stage 出来的 id）。 */
-  async send(sessionId: string, text: string, images: string[]): Promise<Record<string, Object>> {
+  /**
+   * 先把一个文件交给 DS-Bot 暂存（stage-file，主机上限 16MB），拿回 id。
+   * 主机没有 fileUploads 能力时会返回 bot/refused。
+   */
+  async stageFile(name: string, dataBase64: string): Promise<string> {
+    const value: Record<string, Object> = await this.call('stage-file', {
+      'name': name,
+      'data': dataBase64
+    });
+    return jsonStr(value, 'id', '');
+  }
+
+  /** 发一条消息（images / files 都是 stage 出来的 id）。 */
+  async send(sessionId: string, text: string, images: string[],
+    files: string[] = []): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = { 'sessionId': sessionId, 'text': text };
     if (images.length > 0) {
       payload['images'] = images;
+    }
+    if (files.length > 0) {
+      payload['files'] = files;
     }
     return await this.call('send', payload);
   }
@@ -500,6 +518,29 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
 }
 
 /** `chat` / `room-chat` 的 items → 统一的行。 */
+/** 从聊天行里取附件名（主机可能给 files / attachments 两种字段）。 */
+function fileNamesOf(raw: Record<string, Object>): string[] {
+  const out: string[] = [];
+  let list: Object[] | undefined = asArray(raw['files']);
+  if (list === undefined) {
+    list = asArray(raw['attachments']);
+  }
+  if (list !== undefined) {
+    for (const item of list) {
+      const one: Record<string, Object> | undefined = asRecord(item);
+      if (one !== undefined) {
+        const name: string = jsonStr(one, 'name', jsonStr(one, 'fileName', ''));
+        if (name.length > 0) {
+          out.push(name);
+        }
+      } else if (typeof item === 'string') {
+        out.push(item as string);
+      }
+    }
+  }
+  return out;
+}
+
 export function parseBotRows(value: Record<string, Object>): BotRow[] {
   const items: Object[] | undefined = asArray(value['items']);
   const out: BotRow[] = [];
@@ -531,6 +572,7 @@ export function parseBotRows(value: Record<string, Object>): BotRow[] {
       }
     }
     row.imageCount = jsonNum(raw, 'images', row.imageRefs.length);
+    row.fileNames = fileNamesOf(raw);
     out.push(row);
   }
   return out;

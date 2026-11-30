@@ -78,6 +78,8 @@ class PendingInteraction {
 class QueuedSend {
   sessionId: string = '';
   itemId: string = '';
+  /** 入队时生成的 RPC id：补发时原样复用，让主机按 rpcId 去重。 */
+  requestId: string = '';
   text: string = '';
   images: PromptImagePart[] = [];
   files: PromptFilePart[] = [];
@@ -934,8 +936,8 @@ export class AppRuntime {
     this.ensureBotImages(rows).catch(() => undefined);
   }
 
-  /** 发一条消息（图片先 stage 再发）。 */
-  async sendBotMessage(text: string, images: PickedImage[]): Promise<void> {
+  /** 发一条消息（图片/文件都先 stage 再发）。 */
+  async sendBotMessage(text: string, images: PickedImage[], files: PickedFile[] = []): Promise<void> {
     const api: BotApi | undefined = this.botClient();
     if (api === undefined || this.botTargetSession.length === 0) {
       throw new Error('会话还没准备好');
@@ -954,7 +956,15 @@ export class AppRuntime {
           ids.push(staged);
         }
       }
-      await api.send(this.botTargetSession, text, ids);
+      // 文件走主机的 stage-file（上限 16MB），和图片一起在同一条 send 里带过去
+      const fileIds: string[] = [];
+      for (const file of files) {
+        const stagedFile: string = await api.stageFile(file.name, file.base64);
+        if (stagedFile.length > 0) {
+          fileIds.push(stagedFile);
+        }
+      }
+      await api.send(this.botTargetSession, text, ids, fileIds);
       this.runtime_logBotSend(ids.length);
       await this.loadBotPage(false);
     } catch (error) {
@@ -3520,7 +3530,8 @@ export class AppRuntime {
   }
 
   async sendPrompt(text: string, images: PromptImagePart[] = [],
-    files: PromptFilePart[] = [], fileNames: string[] = []): Promise<void> {
+    files: PromptFilePart[] = [], fileNames: string[] = [],
+    requestIdOverride: string = ''): Promise<void> {
     const trimmed: string = text.trim();
     if (trimmed.length === 0 && images.length === 0 && files.length === 0) {
       return;
@@ -3540,7 +3551,8 @@ export class AppRuntime {
       }
       return;
     }
-    const requestId: string = randomId();
+    // 补发队列项时沿用入队时的 id（主机按 rpcId 去重）；普通发送仍然每次新生成。
+    const requestId: string = requestIdOverride.length > 0 ? requestIdOverride : randomId();
     const item: ChatItem = new ChatItem();
     item.id = `local:${requestId}`;
     item.kind = 'user';
@@ -3701,6 +3713,7 @@ export class AppRuntime {
     const queued: QueuedSend = new QueuedSend();
     queued.sessionId = sessionId;
     queued.itemId = `local:${requestId}`;
+    queued.requestId = requestId;
     queued.text = text;
     queued.images = images;
     queued.files = files;
@@ -3769,7 +3782,7 @@ export class AppRuntime {
     this.messages = keep;
     LinkLog.write('queue', '补发排队消息 ' + sending.length + ' 条（会话 ' + sessionId.slice(0, 8) + '）');
     for (const item of sending) {
-      await this.sendPrompt(item.text, item.images, item.files, item.fileNames);
+      await this.sendPrompt(item.text, item.images, item.files, item.fileNames, item.requestId);
     }
     this.notify();
   }

@@ -472,6 +472,14 @@ function buildEnglish(): Map<string, string> {
   map.set('主机在等你回答', 'The host is waiting for your answer');
   map.set('卡片', 'Card');
   map.set('图', 'Image');
+  map.set('文件', 'File');
+  map.set('主机通道还不允许传文件（缺 stage-file 放行），需要主机侧启用',
+    'The host channel does not allow file uploads yet (stage-file is not allowed); the host must enable it');
+  map.set('主机关闭了文件上传能力', 'File uploads are disabled on the host');
+  map.set('文件超过主机上限（16MB）', 'The file exceeds the host limit (16 MB)');
+  map.set('已发送文件：', 'File sent: ');
+  map.set('文件发送失败：', 'Could not send the file: ');
+  map.set('已从其它设备取到图片并发出', 'Photo received from the other device and sent');
   map.set('已停止本轮；已转到后台的命令仍在主机上跑',
     'Stopped this turn. Commands already moved to the background keep running on the host');
   map.set('这张卡片需要在电脑上打开（客户端只支持按钮/选项卡）',

@@ -437,6 +437,10 @@ struct Index {
   private pluginFormRevision: number = 0;
   /** DS-Bot 目录（机器人 + 群组）。 */
   @State botsOpen: boolean = false;
+  /** DS-Bot 会话页的「图」菜单（拍照 / 相册 / 从其他设备取）。 */
+  @State botImageMenuOpen: boolean = false;
+  /** 协同取到的图发给 DS-Bot 会话而不是主会话。 */
+  @State collabToBot: boolean = false;
   /** DS-Bot 会话页的输入框内容与滚动器。 */
   @State botInput: string = '';
   @State botSettingsOpen: boolean = false;
@@ -1398,6 +1402,20 @@ struct Index {
       CrossDeviceCapture.accept(buffer, context.filesDir).then((picked: PickedImage | undefined) => {
         if (picked === undefined) {
           this.collabMsg = this.tr('接收中…（数据还不完整）');
+          return;
+        }
+        if (this.collabToBot) {
+          // 从 DS-Bot 面板发起：直接发进这个 Bot 会话，不进主会话的待发送区
+          this.collabToBot = false;
+          this.collabMsg = '';
+          this.imageMenuOpen = false;
+          this.botImageMenuOpen = false;
+          this.runtime.sendBotMessage('', [picked]).then(() => {
+            this.scheduleBotScrollToEnd();
+            promptAction.showToast({ message: this.tr('已从其它设备取到图片并发出') });
+          }).catch((error: Error) => {
+            promptAction.showToast({ message: this.tr('发送失败：') + error.message });
+          });
           return;
         }
         this.appendPendingImages([picked]);
@@ -3260,6 +3278,9 @@ struct Index {
       }
       if (this.botsOpen) {
         this.BotsOverlay()
+      }
+      if (this.botImageMenuOpen) {
+        this.BotImageSheet()
       }
       // 文件浏览排在 DS-Bot 面板之后：面板里点「文件」要能压在面板上面（面板本身是最后挂的全屏层）
       if (this.showBrowser) {
@@ -10520,7 +10541,17 @@ struct Index {
             .fontColor('#22D3EE')
             .padding({ left: 8 })
             .onClick(() => {
-              this.sendBotImages();
+              // 菜单里三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
+              // 跨设备 ServiceCollaborationKit（CollabMenu 与主会话共用）
+              this.collabToBot = true;
+              this.botImageMenuOpen = true;
+            })
+          Text(this.tr('文件'))
+            .fontSize(this.fs(12))
+            .fontColor('#22D3EE')
+            .padding({ left: 8 })
+            .onClick(() => {
+              this.sendBotFiles();
             })
         }
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
@@ -11070,6 +11101,13 @@ struct Index {
               }, (ref: string) => 'img:' + ref)
             }
           }
+          if (row.fileNames.length > 0) {
+            Text('📎 ' + row.fileNames.join('、'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text2)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
           if (row.kind !== 'user' && row.name.length > 0) {
             Row({ space: 6 }) {
               if (this.botAvatarsUi[row.botId] !== undefined) {
@@ -11121,6 +11159,140 @@ struct Index {
         promptAction.showToast({ message: this.tr('发送失败：') + error.message });
       });
     }).catch(() => undefined);
+  }
+
+  /** DS-Bot 会话里拍照：cameraPicker，拍完直接发进当前 Bot 会话。 */
+  private captureBotPhoto(): void {
+    this.botImageMenuOpen = false;
+    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    captureImage(context).then((picked: PickedImage | undefined) => {
+      if (picked === undefined) {
+        return;
+      }
+      this.runtime.sendBotMessage('', [picked]).then(() => {
+        this.scheduleBotScrollToEnd();
+      }).catch((error: Error) => {
+        promptAction.showToast({ message: this.tr('发送失败：') + error.message });
+      });
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.tr('拍照失败：') + error.message });
+    });
+  }
+
+  /**
+   * DS-Bot 会话里发文件：鸿蒙系统文件选择器 DocumentViewPicker → 主机 stage-file → send { files }。
+   * 主机 stage-file 单文件上限 16MB，客户端按协议单条上限再挡一层（FilePicker.MAX_FILE_BYTES）。
+   */
+  private sendBotFiles(): void {
+    if (this.runtime.botSending) {
+      return;
+    }
+    pickFiles(4).then((files: PickedFile[]) => {
+      if (files.length === 0) {
+        return;
+      }
+      this.runtime.sendBotMessage('', [], files).then(() => {
+        this.scheduleBotScrollToEnd();
+        promptAction.showToast({ message: this.tr('已发送文件：') + files[0].name });
+      }).catch((error: Error) => {
+        promptAction.showToast({ message: this.botFileErrorText(error.message) });
+      });
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.botFileErrorText(error.message) });
+    });
+  }
+
+  /**
+   * 文件发送失败的原因分两类：
+   * - 远端通道白名单里没有 stage-file（ds-harness-remote 的 BOT_REMOTE_OPERATIONS），
+   *   RPC 直接判 INVALID_MESSAGE，需要主机侧放行；
+   * - 主机没开 fileUploads 能力（bot/refused），需要主机安装/启用文件上传。
+   * 两种都如实说明，不假装成功。
+   */
+  private botFileErrorText(raw: string): string {
+    if (raw.indexOf('invalid for the remote channel') >= 0) {
+      return this.tr('主机通道还不允许传文件（缺 stage-file 放行），需要主机侧启用');
+    }
+    if (raw.indexOf('File uploads are not available') >= 0) {
+      return this.tr('主机关闭了文件上传能力');
+    }
+    if (raw.indexOf('too large') >= 0) {
+      return this.tr('文件超过主机上限（16MB）');
+    }
+    return this.tr('文件发送失败：') + raw;
+  }
+
+  /** DS-Bot 会话页的「图」菜单：拍照 / 相册 / 从其他设备（跨设备走 CollabMenu）。 */
+  @Builder
+  BotImageSheet() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.dialogScrim())
+        .onClick(() => {
+          this.botImageMenuOpen = false;
+          this.collabToBot = false;
+        })
+      Column({ space: 8 }) {
+        Text(this.tr('添加图片'))
+          .fontSize(this.fs(12))
+          .fontColor(this.pal().text3)
+          .width('100%')
+          .padding({ left: 4, bottom: 2 })
+        Button() {
+          Row({ space: 10 }) {
+            Text(this.tr('从其他设备获取'))
+              .fontSize(14)
+              .fontColor(this.pal().text)
+            Blank()
+            Text(this.collabMsg.length > 0
+              ? this.collabMsg
+              : (this.nearbyDevices.length > 0
+                ? this.nearbyDevices.join('、')
+                : this.tr('拍照 / 扫描 / 相册')))
+              .fontSize(11)
+              .fontColor(this.collabMsg.length > 0 ? '#22D3EE' : this.pal().text3)
+              .maxLines(1)
+              .constraintSize({ maxWidth: 200 })
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('›')
+              .fontSize(15)
+              .fontColor(this.pal().text3)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ top: 13, bottom: 13, left: 14, right: 14 })
+        .backgroundColor(this.pal().card)
+        .borderRadius(12)
+        .border({ width: 1, color: this.pal().border })
+        .bindMenu(this.CollabMenu, { placement: Placement.Top })
+        this.SettingsRow(this.tr('从相册选'), '', false, () => {
+          this.botImageMenuOpen = false;
+          this.sendBotImages();
+        })
+        this.SettingsRow(this.tr('拍照'), this.pcHasCameraHint(), false, () => {
+          this.captureBotPhoto();
+        })
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 420 })
+      .padding({ left: 14, right: 14, top: 12, bottom: 16 })
+      .backgroundColor(this.overlayGlass())
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        blurOptions: { grayscale: [0, 12] }
+      })
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
+      .transition(TransitionEffect.translate({ y: 300 })
+        .combine(TransitionEffect.opacity(0))
+        .animation({ duration: 200, curve: Curve.Friction }))
+    }
+    .width('100%')
+    .height('100%')
   }
 
   private sendBotInput(): void {

@@ -2906,6 +2906,7 @@ export class AppRuntime {
   /** 打开工作区根目录。 */
   async openWorkspace(workspaceId: string): Promise<void> {
     this.browseScope = '';
+    this.browseScopeLabel = '工作区';
     this.browsePath = '';
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {
@@ -2926,6 +2927,9 @@ export class AppRuntime {
 
   /** 文件浏览的作用域会话：DS-Bot 面板里浏览那个 Bot 的工作区时用；空表示当前会话。 */
   browseScope: string = '';
+
+  /** 文件浏览顶部的作用域说明（例如「工作区 · Chief」），空表示普通工作区。 */
+  browseScopeLabel: string = '';
 
   /** 列表是否被主机截断（workspaceFiles/list 最多 500 项）。 */
   directoryTruncated: boolean = false;
@@ -2969,6 +2973,9 @@ export class AppRuntime {
       throw new Error('还没连上会话');
     }
     this.browseScope = scope;
+    this.browseScopeLabel = this.botTargetName.length > 0
+      ? '工作区 · ' + this.botTargetName
+      : '工作区';
     await this.browseDirectory('.');
   }
 

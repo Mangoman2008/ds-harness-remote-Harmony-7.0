@@ -2297,6 +2297,15 @@ struct Index {
     return isCompactWidth(this.breakpoint);
   }
 
+  /** DS-Bot 面板顶部一排入口的字号/间距：窄屏收一点，保证 6 个入口都能点到且不换行。 */
+  private headFs(): number {
+    return this.fs(this.compactDock() ? 11 : 12);
+  }
+
+  private headPad(): number {
+    return this.compactDock() ? 6 : 8;
+  }
+
   private isWideLayout(): boolean {
     return isExpandedWidth(this.breakpoint);
   }
@@ -7914,12 +7923,20 @@ struct Index {
             .onClick(() => {
               this.runtime.browseUp();
             })
-          Text(this.browsePath)
-            .fontSize(this.fs(11))
-            .fontColor(this.pal().text3)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+          Column({ space: 2 }) {
+            Text(this.runtime.browseScopeLabel.length > 0
+              ? this.runtime.browseScopeLabel : this.tr('工作区'))
+              .fontSize(this.fs(10))
+              .fontColor('#22D3EE')
+              .maxLines(1)
+            Text(this.browsePath)
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
           Text('关闭')
             .fontSize(this.fs(12))
             .fontColor(this.pal().text3)
@@ -10687,19 +10704,19 @@ struct Index {
         }
         if (this.botTargetIdUi.length > 0) {
           Text(this.tr('图'))
-            .fontSize(this.fs(12))
+            .fontSize(this.headFs())
             .fontColor('#22D3EE')
-            .padding({ left: 8 })
+            .padding({ left: this.headPad() })
             .onClick(() => {
               // 菜单里三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
               // 跨设备 ServiceCollaborationKit（CollabMenu 与主会话共用）
               this.collabToBot = true;
               this.botImageMenuOpen = true;
             })
-          Text(this.tr('文件'))
-            .fontSize(this.fs(12))
+          Text(this.tr('工作区'))
+            .fontSize(this.headFs())
             .fontColor('#22D3EE')
-            .padding({ left: 8 })
+            .padding({ left: this.headPad() })
             .onClick(() => {
               // 浏览这个 Bot 工作区的文件（workspaceFiles/list，能列到文件）
               this.runtime.openBotWorkspaceBrowser().then(() => {
@@ -10709,9 +10726,9 @@ struct Index {
               });
             })
           Text(this.tr('上传'))
-            .fontSize(this.fs(12))
+            .fontSize(this.headFs())
             .fontColor('#22D3EE')
-            .padding({ left: 8 })
+            .padding({ left: this.headPad() })
             .onClick(() => {
               this.sendBotFiles();
             })
@@ -10772,7 +10789,7 @@ struct Index {
         Text(this.tr('收起'))
           .fontSize(this.fs(13))
           .fontColor('#22D3EE')
-          .padding({ left: 8 })
+          .padding({ left: this.headPad() })
           .onClick(() => {
             this.runtime.closeBotTarget();
             this.botsOpen = false;

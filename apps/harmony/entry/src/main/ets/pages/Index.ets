@@ -9564,7 +9564,7 @@ struct Index {
       this.runtime.filePreviewLoading = true;
       this.runtime.filePreviewError = '';
       this.runtime.notify();
-      this.runtime.renderOfficePdfBuffer(path).then((buffer: ArrayBuffer) => {
+      this.runtime.renderOfficePdfBuffer(path, this.runtime.browseScope).then((buffer: ArrayBuffer) => {
         this.pdfController.loadDocumentFromMemory(buffer).then(() => {
           this.runtime.filePreviewLoading = false;
           this.runtime.notify();
@@ -9584,7 +9584,7 @@ struct Index {
     this.runtime.filePreviewLoading = true;
     this.runtime.filePreviewError = '';
     this.runtime.notify();
-    this.runtime.readFileBuffer(path).then((buffer: ArrayBuffer) => {
+    this.runtime.readFileBuffer(path, this.runtime.browseScope).then((buffer: ArrayBuffer) => {
       this.pdfController.loadDocumentFromMemory(buffer).then(() => {
         this.runtime.filePreviewLoading = false;
         this.runtime.notify();

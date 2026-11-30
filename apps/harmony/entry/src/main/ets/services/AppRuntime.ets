@@ -2305,9 +2305,9 @@ export class AppRuntime {
    * 让主机把 Office 文档渲染成 PDF，返回 PDF 字节。
    * 走的是主机侧 officeKit（老主机 officeToPdf），客户端不需要任何 Office 解析能力。
    */
-  async renderOfficePdfBuffer(path: string): Promise<ArrayBuffer> {
+  async renderOfficePdfBuffer(path: string, scope: string = ''): Promise<ArrayBuffer> {
     const harness: HarnessAlphaClient | undefined = this.harness;
-    const sessionId: string = this.currentSessionId;
+    const sessionId: string = scope.length > 0 ? scope : this.currentSessionId;
     if (harness === undefined || sessionId.length === 0) {
       throw new Error('还没连上会话');
     }

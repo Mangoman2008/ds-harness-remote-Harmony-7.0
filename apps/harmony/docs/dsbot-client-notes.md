@@ -234,12 +234,15 @@ PDFKit 规定「后续调用 `loadDocument` 前必须先 `releaseDocument`」。
 
 ## 13. 客户端的两个隐形上限
 
-- **单文件 2.9 MB**：`services/FilePicker.ets` 的 `MAX_FILE_BYTES = 3_000_000`。
-  远端单条消息上限 4 MiB，base64 膨胀 4/3 → 4,000,000 字节 ≈ 3.82 MiB，**余量只有 4.6%**；
+- **单文件 2.6 MB**：`services/FilePicker.ets` 的 `MAX_FILE_BYTES = 2_600_000`。
+  远端单条消息上限 4 MiB，base64 膨胀 4/3 → 2,600,000 字节的 base64 约 3.47 MB，**余量约 20%**；
   主机 `stage-file` 自己允许 16MB，先卡住的是这条通道。
   超限的文件由 `readPickedFile()` 带上原因（`tooLarge` / `unreadable`）和实际大小记进
-  `FilePickOutcome.skipped`，界面提示「共 N 个文件未能加入：a（5.0 MB）· b（1.0 MB）（1 个超过 2.9 MB 上限）」。
-  **界面上的 MB 数是拿常量现算的**（`MAX_FILE_BYTES / 1024 / 1024`），改常量不会再出现文案对不上。
+  `FilePickOutcome.skipped`，界面提示「共 N 个文件未能加入：a（5.0 MB）· b（1.0 MB）（1 个超过 2.6 MB 上限）」。
+  **界面上的 MB 数是拿常量现算的**（`MAX_FILE_BYTES / 1_000_000`，按 10^6 算，
+  这样写 2.6MB 就显示 2.6MB，不会变成 2.5MB），改常量不会再出现文案对不上。
+  **这个边界值没有真机实测过**：3.0MB 也从未实测，先取保守的 2.6MB。
+  要调高先拿 ~2.85MB 的文件真发一次，成功再改常量。
 - **轮询 2 秒**：会话页在线时 2 秒一次；退到后台降到 8 秒；`phase` 离开会话页或断网
   直接停（`ensureBotPolling()` 在每次 `notify()` 时收敛）。
 

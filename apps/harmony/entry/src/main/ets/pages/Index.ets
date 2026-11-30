@@ -11437,7 +11437,8 @@ struct Index {
         unreadable += 1;
       }
     }
-    const mb: string = (MAX_FILE_BYTES / 1024 / 1024).toFixed(1);
+    // 按 10^6 算 MB：常量写的就是 2.6MB，用 1024 进制会显示成 2.5MB，跟代码/文档对不上
+    const mb: string = (MAX_FILE_BYTES / 1000 / 1000).toFixed(1);
     const why: string[] = [];
     if (tooLarge > 0) {
       why.push(tooLarge + this.tr(' 个超过 ') + mb + this.tr(' MB 上限'));

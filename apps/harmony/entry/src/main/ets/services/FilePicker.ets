@@ -20,12 +20,14 @@ export class PickedFile {
 }
 
 /**
- * 原始字节上限。
- * 远端单条消息上限 4 MiB（Noise 分片 48 KiB/片），base64 膨胀 4/3，再加上文件名与 RPC 封装：
- * 3,000,000 字节 → base64 约 4.0 MB（3.82 MiB），贴在 4 MiB 之下，余量约 5%。
+ * 原始字节上限：2.6 MB（2,600,000 字节）。
+ * 远端单条消息上限 4 MiB（Noise 分片 48 KiB/片），base64 膨胀 4/3：
+ * 2,600,000 → base64 约 3.47 MB，离 4 MiB 还有约 20% 余量。
  * 主机 stage-file 本身允许 16MB，是通道限制先卡住。
+ * 注意：这个值**没有真机实测过边界**（3.0MB 实测也还没做），先取保守值；
+ * 真要调高，先用 ~2.85MB 的文件真发一次再改，并且界面文案是从这个常量现算的，不用手改。
  */
-export const MAX_FILE_BYTES: number = 3000000;
+export const MAX_FILE_BYTES: number = 2600000;
 
 /** 跳过原因：超过客户端单文件上限。 */
 export const SKIP_TOO_LARGE: string = 'tooLarge';

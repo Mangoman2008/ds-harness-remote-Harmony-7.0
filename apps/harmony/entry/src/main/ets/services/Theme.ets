@@ -47,8 +47,8 @@ export function darkPalette(): Palette {
   p.card = 'rgba(255,255,255,0.045)';
   p.chip = 'rgba(255,255,255,0.06)';
   p.inputBg = 'rgba(255,255,255,0.07)';
-  p.border = 'rgba(255,255,255,0.08)';
-  p.borderStrong = 'rgba(255,255,255,0.12)';
+  p.border = 'rgba(255,255,255,0.11)';
+  p.borderStrong = 'rgba(255,255,255,0.16)';
   p.text = '#EAF0FB';
   p.text2 = '#9AA5B8';
   p.text3 = '#6B7280';
@@ -125,8 +125,8 @@ export function lightPalette(): Palette {
   p.card = 'rgba(255,255,255,0.82)';
   p.chip = 'rgba(15,23,42,0.055)';
   p.inputBg = 'rgba(255,255,255,0.78)';
-  p.border = 'rgba(15,23,42,0.09)';
-  p.borderStrong = 'rgba(15,23,42,0.15)';
+  p.border = 'rgba(15,23,42,0.16)';
+  p.borderStrong = 'rgba(15,23,42,0.24)';
   p.text = '#1B2437';
   p.text2 = '#5B6478';
   p.text3 = '#98A1B3';

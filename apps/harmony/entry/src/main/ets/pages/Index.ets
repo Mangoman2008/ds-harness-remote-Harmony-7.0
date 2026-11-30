@@ -5760,12 +5760,15 @@ struct Index {
       })
       // 陪伴小人固定一块高度，上下由两个 Blank 撑开，整页内容在宽屏里垂直居中
       if (this.showMascot()) {
+        // 立绘从「孤零零飘在中间」降成背景层：贴底、半透明、不拦点击
         Column() {
           this.MaidMascot()
         }
         .width('100%')
         .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
+        .justifyContent(FlexAlign.End)
+        .opacity(0.38)
+        .hitTestBehavior(HitTestMode.None)
       }
       if (this.isWideLayout()) {
         Blank()
@@ -11205,10 +11208,48 @@ struct Index {
         .fontColor(this.pal().text3)
         .width('100%')
     } else {
+      // 顶部主机信息栏：填一下目录页顶部的空白，也让人知道连的是哪台
+      Row({ space: 8 }) {
+        Column()
+          .width(6)
+          .height(6)
+          .borderRadius(3)
+          .backgroundColor(this.runtime.connectedDeviceId.length > 0
+            ? this.pal().success : this.pal().warning)
+        Text(this.runtime.connectedDeviceId.length > 0
+          ? this.runtime.connectedHostDisplayName() : this.tr('未连接主机'))
+          .fontSize(12)
+          .fontColor(this.pal().text2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text(this.runtime.connectedDeviceId.length > 0
+          ? this.tr('已连接') : this.tr('未连接'))
+          .fontSize(11)
+          .fontColor(this.runtime.connectedDeviceId.length > 0
+            ? this.pal().success : this.pal().warning)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .backgroundColor(this.pal().infoSoft)
+      .borderRadius(12)
       List({ space: 8 }) {
+        if (this.botBotsUi.length > 0) {
+          ListItem() {
+            Text(this.tr('Bot'))
+              .fontSize(11)
+              .fontColor(this.pal().text3)
+              .width('100%')
+              .padding({ left: 4, top: 2 })
+          }
+        }
         ForEach(this.botBotsUi, (bot: BotCardRow) => {
           ListItem() {
-            this.BotTeamRow('机', bot.title, bot.text, true, () => {
+            this.BotTeamRow('机', bot.title,
+              bot.text.length > 0 ? bot.text : this.tr('暂无消息'), this.tr('主 Bot'),
+              this.botRowClock(bot.time, false),
+              this.runtime.botRunning && this.runtime.botTargetId === bot.id,
+              true, () => {
               LinkLog.write('bot', '点击目录行 bot=' + bot.id);
               this.runtime.openBotTarget('bot', bot.id, bot.title, bot.sessionId)
                 .then(() => {
@@ -11221,9 +11262,22 @@ struct Index {
             })
           }
         }, (bot: BotCardRow) => 'bot:' + bot.id)
+        if (this.botRoomsUi.length > 0) {
+          ListItem() {
+            Text(this.tr('群聊'))
+              .fontSize(11)
+              .fontColor(this.pal().text3)
+              .width('100%')
+              .padding({ left: 4, top: 6 })
+          }
+        }
         ForEach(this.botRoomsUi, (room: BotCardRow) => {
           ListItem() {
-            this.BotTeamRow('群', room.title, room.text, true, () => {
+            this.BotTeamRow('群', room.title,
+              room.text.length > 0 ? room.text : this.tr('暂无消息'), this.tr('群聊'),
+              this.botRowClock(room.time, false),
+              this.runtime.botRunning && this.runtime.botTargetId === room.id,
+              true, () => {
               LinkLog.write('bot', '点击目录行 room=' + room.id);
               this.runtime.openBotTarget('room', room.id, room.title, room.sessionId)
                 .then(() => {
@@ -11240,44 +11294,106 @@ struct Index {
       .layoutWeight(1)
       .width('100%')
       .scrollBar(BarState.Off)
+      Text(this.tr('点一个 Bot 开始对话'))
+        .fontSize(11)
+        .fontColor(this.pal().text3)
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 6, bottom: 2 })
+      // 底部快捷条：收件箱（带未读）+ 设置，样式同 KitButton
+      Column({ space: 8 }) {
+        KitButton({
+          label: this.botNoticesUi.length > 0
+            ? this.tr('收件箱') + ' · ' + this.botNoticesUi.length
+            : this.tr('收件箱'),
+          icon: $r('app.media.ic_menu'),
+          fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border,
+          dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft,
+          onTap: () => {
+            this.runtime.botInboxOpen = true;
+            this.botInboxOpenUi = true;
+            this.runtime.loadBotInbox().catch(() => undefined);
+            this.runtime.notify();
+          }
+        })
+        KitButton({
+          label: this.tr('设置'),
+          icon: $r('app.media.ic_settings'),
+          fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border,
+          dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft,
+          onTap: () => {
+            this.botSettingsOpen = true;
+          }
+        })
+      }
+      .width('100%')
+      .padding({ top: 6 })
     }
   }
 
   @Builder
-  BotTeamRow(badge: string, name: string, subtitle: string, clickable: boolean, action: () => void) {
-    Row({ space: 10 }) {
-      Text(badge)
-        .fontSize(this.fs(10))
-        .fontColor('#22D3EE')
-        .width(22)
-        .height(22)
-        .textAlign(TextAlign.Center)
-        .backgroundColor('rgba(34,211,238,0.12)')
-        .borderRadius(6)
-      Column({ space: 2 }) {
+  BotTeamRow(badge: string, name: string, subtitle: string, role: string, timeText: string,
+    running: boolean, clickable: boolean, action: () => void) {
+    Row({ space: 12 }) {
+      // 44dp 圆形头像位：没有自定义头像时用首字 + 色块占位（与主会话消息行头像同规格）
+      Stack() {
+        Text(name.length > 0 ? name.substring(0, 1) : badge)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal().info)
+      }
+      .width(44)
+      .height(44)
+      .alignContent(Alignment.Center)
+      .backgroundColor(this.pal().infoSoft)
+      .borderRadius(22)
+      Column({ space: 3 }) {
         Text(name.length > 0 ? name : this.tr('未命名'))
-          .fontSize(this.fs(13))
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.pal().text)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (subtitle.length > 0) {
-          Text(subtitle)
-            .fontSize(this.fs(10))
+          .width('100%')
+        Text(subtitle.length > 0 ? subtitle : this.tr('暂无消息'))
+          .fontSize(12)
+          .fontColor(this.pal().text3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Row({ space: 6 }) {
+          Column()
+            .width(5)
+            .height(5)
+            .borderRadius(2.5)
+            .backgroundColor(running ? this.pal().success : this.pal().text3)
+          Text(role)
+            .fontSize(10)
             .fontColor(this.pal().text3)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('·')
+            .fontSize(10)
+            .fontColor(this.pal().text3)
+          Text(running ? this.tr('运行中') : this.tr('空闲'))
+            .fontSize(10)
+            .fontColor(running ? this.pal().success : this.pal().text3)
         }
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-      Text('›')
-        .fontSize(this.fs(15))
-        .fontColor(this.pal().text3)
+      Column({ space: 4 }) {
+        Text(timeText)
+          .fontSize(10)
+          .fontColor(this.pal().text3)
+        Text('›')
+          .fontSize(15)
+          .fontColor(this.pal().text3)
+      }
+      .alignItems(HorizontalAlign.End)
     }
     .width('100%')
-    .padding(10)
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
     .backgroundColor(this.pal().card)
-    .borderRadius(10)
+    .borderRadius(14)
     .border({ width: 1, color: this.pal().border })
     .onClick(() => {
       if (clickable) {

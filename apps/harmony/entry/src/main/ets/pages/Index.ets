@@ -458,6 +458,8 @@ struct Index {
   @State botsOrigin: string = 'settings';
   /** 会话列表顶部分段：sessions（默认）/ bot。 */
   @State sessionsSegment: string = 'sessions';
+  /** Bot 面板当前层级：catalog / conversation。与 botsOrigin（来源）分开记。 */
+  @State botDepth: string = 'catalog';
   /** Bot 段的错误（未安装 ds-bot 等）。 */
   @State segmentBotError: string = '';
   /** 会话内「快速换 Bot」弹层。 */
@@ -1059,6 +1061,10 @@ struct Index {
         : '';
       // 换了会话/退回目录：清掉贴底指纹，下次进会话要重新贴到底
       this.botLastRowKey = '';
+    }
+    const depthNow: string = rt.botTargetId.length > 0 ? 'conversation' : 'catalog';
+    if (this.botDepth !== depthNow) {
+      this.botDepth = depthNow;
     }
     if (this.botTargetNameUi !== rt.botTargetName) {
       this.botTargetNameUi = rt.botTargetName;
@@ -4393,8 +4399,15 @@ struct Index {
   /** 关掉 Bot 面板：按来源回到首页 / 设置，而不是一律落回设置。 */
   private closeBotPanel(): void {
     this.botsOpen = false;
+    this.botDepth = 'catalog';
     if (this.botsOrigin === 'settings') {
-      this.botSettingsOpen = true;
+      // 回到「设置」面板本体，而不是 Bot 自己的只读设置页
+      this.botSettingsOpen = false;
+      this.showSettings = true;
+    } else if (this.botsOrigin === 'sessions') {
+      // 回会话列表，并保持在 Bot 段
+      this.sessionsSegment = 'bot';
+      this.openDrawer();
     }
   }
 
@@ -7484,7 +7497,7 @@ struct Index {
 
   /** 从会话列表的 Bot 段直接进某个 Bot 会话。 */
   private openBotFromSessions(kind: string, id: string, name: string, sessionId: string): void {
-    this.sessionsSegment = 'sessions';
+    // 分段保持「Bot」：返回时要落回 Bot 段
     this.closeDrawer();
     this.botsOrigin = 'sessions';
     this.botsOpen = true;
@@ -11018,13 +11031,16 @@ struct Index {
         .height(ChatMetrics.touchTarget)
         .justifyContent(FlexAlign.Center)
         .onClick(() => {
-          if (this.botTargetIdUi.length > 0) {
+          // 显式导航栈：conversation → catalog → source。
+          // 用 runtime.botTargetId 而不是界面镜像：快速换 Bot 后镜像可能还没同步，
+          // 之前就因此把「会话 → 目录」误判成「目录 → 关面板」。
+          if (this.runtime.botTargetId.length > 0) {
             this.runtime.closeBotTarget();
+            this.botDepth = 'catalog';
             // 退回目录等于「不在这个 Bot 会话里了」：跨设备取图的来源标记一并复位
             this.collabForBot = false;
             this.collabForBotId = '';
           } else {
-            // 目录页再返回：按来源回首页 / 设置
             this.closeBotPanel();
             this.collabForBot = false;
             this.collabForBotId = '';

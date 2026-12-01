@@ -465,6 +465,8 @@ struct Index {
   @State segmentBotError: string = '';
   /** 会话内「快速换 Bot」弹层。 */
   @State botSwitchOpen: boolean = false;
+  /** 退后台瞬间 Bot 面板是否开着：回前台据此恢复，避免露出主会话页。 */
+  private botPanelBeforeHide: boolean = false;
   /** 首页 Bot 摘要的节流时间（避免每次 notify 都拉一次 state）。 */
   private homeBotLoadedAt: number = 0;
   /** DS-Bot 会话页的「图」菜单（拍照 / 相册 / 从其他设备取）。 */
@@ -695,10 +697,29 @@ struct Index {
     LinkLog.write('life', '页面回到前台');
     this.runtime.onAppForeground();
     this.runtime.appBackground = false;
+    this.restoreBotPanelIfNeeded();
+  }
+
+  /**
+   * 回前台兜底：进后台时 Bot 面板开着，回来若被系统收起，就按原层级恢复。
+   * 之前从收件箱点提醒后被切后台再回来，面板被收起、露出底下的主会话页，
+   * 看起来像「跳到主会话」。
+   */
+  private restoreBotPanelIfNeeded(): void {
+    if (!this.botPanelBeforeHide) {
+      return;
+    }
+    this.botPanelBeforeHide = false;
+    if (this.botsOpen || this.runtime.botTargetId.length === 0) {
+      return;
+    }
+    this.botsOpen = true;
+    LinkLog.write('bot', '回前台恢复面板 depth=' + this.botDepth);
   }
 
   onPageHide(): void {
     // 留痕：窗口被收起/切走时记一条，排查「点了什么就没了」有据可查
+    this.botPanelBeforeHide = this.botsOpen;
     LinkLog.write('life', '页面转到后台');
     this.runtime.appBackground = true;
     this.runtime.refreshCapsule();

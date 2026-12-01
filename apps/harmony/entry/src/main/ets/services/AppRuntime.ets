@@ -1632,7 +1632,14 @@ export class AppRuntime {
     try {
       const value: Record<string, Object> = await api.sideAsk(this.botTargetSession, text);
       const answer: string = jsonStr(value, 'text', jsonStr(value, 'answer', ''));
-      this.sidePairs = this.sidePairs.concat([answer.length > 0 ? answer : '（已提交）']);
+      // 主机可能只回执不回答：把 chatId/entryId 记进日志，将来主机补了读取端点好对接
+      const chatId: string = jsonStr(value, 'chatId', '');
+      const entryId: string = jsonStr(value, 'entryId', '');
+      LinkLog.write('side', '旁问已提交 answerLen=' + answer.length
+        + ' chatId=' + (chatId.length > 0 ? chatId : '—')
+        + ' entryId=' + (entryId.length > 0 ? entryId : '—'));
+      this.sidePairs = this.sidePairs.concat([answer.length > 0
+        ? answer : '（已提交；旁问回答目前只能在主机端查看）']);
     } catch (error) {
       this.sidePairs = this.sidePairs.concat(['（失败）' + errorMessage(error)]);
     } finally {

@@ -11476,7 +11476,7 @@ struct Index {
         Scroll() {
           Column({ space: 4 }) {
             ForEach(this.botSidePairsUi, (line: string) => {
-              Text(line)
+              Text(this.tr(line))
                 .fontSize(this.fs(12))
                 .fontColor(this.pal().text2)
                 .width('100%')

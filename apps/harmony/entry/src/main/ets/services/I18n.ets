@@ -91,6 +91,8 @@ function buildEnglish(): Map<string, string> {
   map.set('主 Bot', 'Main bot');
   map.set('群聊', 'Group');
   map.set('点一个 Bot 开始对话', 'Tap a bot to start chatting');
+  map.set('（已提交；旁问回答目前只能在主机端查看）',
+    'Sent — side answers are only visible on the host for now');
   map.set('暂无消息', 'No messages yet');
   map.set('运行中', 'Running');
   map.set('空闲', 'Idle');

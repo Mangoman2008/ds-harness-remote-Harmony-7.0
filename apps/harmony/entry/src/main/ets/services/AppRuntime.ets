@@ -12,7 +12,7 @@ import { RemoteClientCore, RemoteClientError } from '../net/RemoteClientCore';
 import { RemoteGateway, RemoteGatewayError, RemoteHostFeatures } from '../net/RemoteGateway';
 import { TerminalAttachment, TerminalDimensions, TerminalInfo, TerminalSession } from '../net/TerminalSession';
 import { HostPluginBundle } from '../net/PluginInventory';
-import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
+import { HostSkill, WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
@@ -313,6 +313,11 @@ export class AppRuntime {
   private autoRecovering: boolean = false;
   /** 当前这次连接的看门狗（CONNECT_DEADLINE_MS 到点判超时）。 */
   private connectDeadlineTimer: number = -1;
+  /** 主机技能（skills/list 的结果）：Bot 面板「技能」入口用。 */
+  hostSkills: HostSkill[] = [];
+  /** 拉技能失败的原因（空串=没失败）。 */
+  hostSkillsError: string = '';
+
   /** 系统网络是否掉过（掉过之后要把链路当作可疑，别信「WebSocket 还开着」）。 */
   private awaitingNetwork: boolean = false;
   /** 用户主动断开/退出登录后，本次运行内别再自动连。 */
@@ -1786,6 +1791,24 @@ export class AppRuntime {
   }
 
   /** 主机插件清单（读一次，界面自己缓存）。 */
+  /** 拉一次主机技能清单（失败如实记原因，界面要给可读提示）。 */
+  async loadHostSkills(): Promise<void> {
+    this.hostSkillsError = '';
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    if (harness === undefined) {
+      this.hostSkillsError = '主机还没连上';
+      this.notify();
+      return;
+    }
+    try {
+      this.hostSkills = await harness.skillsList();
+    } catch (error) {
+      this.hostSkills = [];
+      this.hostSkillsError = errorMessage(error);
+    }
+    this.notify();
+  }
+
   async loadHostPlugins(): Promise<HostPluginBundle[]> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {

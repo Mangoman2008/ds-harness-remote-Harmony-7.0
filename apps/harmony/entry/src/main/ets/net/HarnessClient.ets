@@ -47,6 +47,13 @@ export class DirectoryEntry {
   size: number = 0;
 }
 
+/** 主机上的一个技能（`skills/list` item）。 */
+export class HostSkill {
+  name: string = '';
+  description: string = '';
+  path: string = '';
+}
+
 /** 一个 Host 工作区（`workspace/list` item）。 */
 /** workspaceFiles/list 的结果：最多 500 项，超过时 truncated 为真。 */
 export class DirectoryListing {
@@ -558,6 +565,40 @@ export class HarnessAlphaClient {
     logInfo('listWorkspaceFiles ' + path + ' -> ' + listing.entries.length + ' item(s)'
       + (listing.truncated ? ' (truncated)' : ''));
     return listing;
+  }
+
+  /**
+   * 列主机上的技能：`skills/list` → { skills: [{ name, description, path }] }。
+   * 注意：主机默认实现返回空数组，需要跑 scripts/patch-remote-skills-list.mjs 才有内容。
+   */
+  async skillsList(): Promise<HostSkill[]> {
+    const out: HostSkill[] = [];
+    const value: Object = await this.callValue('skills/list', {});
+    const root: Record<string, Object> | undefined = asRecord(value);
+    if (root === undefined) {
+      return out;
+    }
+    const items: Object[] | undefined = asArray(root['skills']);
+    if (items === undefined) {
+      return out;
+    }
+    for (const item of items) {
+      const record: Record<string, Object> | undefined = asRecord(item);
+      if (record === undefined) {
+        continue;
+      }
+      const name: string = jsonStr(record, 'name', '');
+      if (name.length === 0) {
+        continue;
+      }
+      const skill: HostSkill = new HostSkill();
+      skill.name = name;
+      skill.description = jsonStr(record, 'description', '');
+      skill.path = jsonStr(record, 'path', '');
+      out.push(skill);
+    }
+    logInfo('skillsList -> ' + out.length + ' skill(s)');
+    return out;
   }
 
   async listDirectory(path: string): Promise<DirectoryEntry[]> {

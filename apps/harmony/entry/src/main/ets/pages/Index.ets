@@ -17,7 +17,7 @@ import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
 import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow,
   botRowKey } from '../net/BotApi';
-import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery } from '../net/HarnessClient';
+import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
@@ -465,6 +465,8 @@ struct Index {
   @State segmentBotError: string = '';
   /** 会话内「快速换 Bot」弹层。 */
   @State botSwitchOpen: boolean = false;
+  /** 技能弹层：列主机上可用的 skills。 */
+  @State botSkillsOpen: boolean = false;
   /** 退后台瞬间 Bot 面板是否开着：回前台据此恢复，避免露出主会话页。 */
   private botPanelBeforeHide: boolean = false;
   /** 首页 Bot 摘要的节流时间（避免每次 notify 都拉一次 state）。 */
@@ -3470,6 +3472,9 @@ struct Index {
       }
       if (this.botSwitchOpen) {
         this.BotSwitchSheet()
+      }
+      if (this.botSkillsOpen) {
+        this.BotSkillsSheet()
       }
       // 文件浏览排在 DS-Bot 面板之后：面板里点「文件」要能压在面板上面（面板本身是最后挂的全屏层）
       if (this.showBrowser) {
@@ -11891,6 +11896,76 @@ struct Index {
     return this.tr('文件发送失败：') + raw;
   }
 
+  /** 技能弹层：列出主机技能，点一条把提示词插进输入框（不直接发送）。 */
+  @Builder
+  BotSkillsSheet() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.dialogScrim())
+        .onClick(() => {
+          this.botSkillsOpen = false;
+        })
+      Column({ space: 8 }) {
+        Text(this.tr('技能'))
+          .fontSize(12)
+          .fontColor(this.pal().text3)
+          .width('100%')
+          .padding({ left: 4, bottom: 2 })
+        if (this.runtime.hostSkillsError.length > 0) {
+          Text(this.tr('读取技能失败：') + this.runtime.hostSkillsError)
+            .fontSize(12)
+            .fontColor(this.pal().danger)
+            .width('100%')
+            .padding({ left: 4, bottom: 4 })
+        } else if (this.runtime.hostSkills.length === 0) {
+          EmptyState({
+            icon: $r('app.media.ic_prompt'),
+            title: this.tr('主机上还没有可用技能'),
+            fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info
+          })
+        } else {
+          List({ space: 8 }) {
+            ForEach(this.runtime.hostSkills, (skill: HostSkill) => {
+              ListItem() {
+                KitButton({
+                  label: skill.description.length > 0
+                    ? skill.name + ' · ' + skill.description : skill.name,
+                  icon: $r('app.media.ic_prompt'),
+                  fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border,
+                  dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft,
+                  onTap: () => {
+                    this.botSkillsOpen = false;
+                    this.botInput = this.tr('请使用 ') + skill.name + this.tr(' 技能：');
+                  }
+                })
+              }
+            }, (skill: HostSkill) => 'skill:' + skill.name)
+          }
+          .constraintSize({ maxHeight: 420 })
+          .scrollBar(BarState.Off)
+        }
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 420 })
+      .padding({ left: 14, right: 14, top: 12, bottom: 16 })
+      .backgroundColor(this.overlayGlass())
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        blurOptions: { grayscale: [0, 12] }
+      })
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
+      .transition(TransitionEffect.translate({ y: 300 })
+        .combine(TransitionEffect.opacity(0))
+        .animation({ duration: 200, curve: Curve.Friction }))
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   /** 会话内快速换 Bot：底部弹层，当前 Bot 打勾，点一个直接切过去。 */
   @Builder
   BotSwitchSheet() {
@@ -12018,6 +12093,11 @@ struct Index {
           KitButton({ label: this.tr('上传'), icon: $r('app.media.ic_plus'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.sendBotFiles();
+          }})
+          KitButton({ label: this.tr('技能'), icon: $r('app.media.ic_mic'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
+            this.botMoreOpen = false;
+            this.botSkillsOpen = true;
+            this.runtime.loadHostSkills().catch(() => undefined);
           }})
           KitButton({ label: this.tr('旁问'), icon: $r('app.media.ic_prompt'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;

@@ -102,6 +102,11 @@ function buildEnglish(): Map<string, string> {
   map.set('在主机上创建一个 Bot 或群，这里就会出现',
     'Create a bot or a room on the host and it will show up here');
   map.set('切换 Bot', 'Switch bot');
+  map.set('技能', 'Skills');
+  map.set('主机上还没有可用技能', 'No skills available on the host');
+  map.set('读取技能失败：', 'Could not load skills: ');
+  map.set('请使用 ', 'Please use the ');
+  map.set(' 技能：', ' skill: ');
   map.set('未连接主机', 'No host connected');
   map.set('查看 Bot 团队', 'Open the bot team');
   map.set(' 个 Bot', ' bots');

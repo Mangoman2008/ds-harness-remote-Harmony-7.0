@@ -2556,8 +2556,24 @@ export class AppRuntime {
     try {
       return await harness.readFileBase64(sessionId, path);
     } catch (error) {
+      // 主机按「会话工作区」校验路径：图片落在工作区外（/tmp、别的目录）会被拒。
+      // 工作区浏览器那边有更宽的 scope，用同一个再试一次，能救回一部分。
+      const text: string = errorMessage(error);
+      if (text.indexOf('outside the workspace') >= 0 && this.browseScope.length > 0
+        && this.browseScope !== sessionId) {
+        try {
+          const wider: string = await harness.readFileBase64(this.browseScope, path);
+          LinkLog.write('img', 'md image 用工作区 scope 读到了: ' + path);
+          return wider;
+        } catch (retryError) {
+          // 还是不行就走下面的统一提示
+        }
+      }
       // 落到 link.log（hilog 缓冲很小，排查时经常已经被刷掉）
-      LinkLog.write('img', 'md image failed: ' + path + ' — ' + errorMessage(error));
+      LinkLog.write('img', 'md image failed: ' + path + ' — ' + text);
+      if (text.indexOf('outside the workspace') >= 0) {
+        throw new Error('这张图在会话工作区之外，主机拒绝读取。让它把图存到工作区里（或工作区内的子目录）再发。');
+      }
       throw this.fileAccessHint(asError(error));
     }
   }

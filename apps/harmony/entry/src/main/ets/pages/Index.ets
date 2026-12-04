@@ -15,8 +15,8 @@ import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
 import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
-import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotViewAction, BotViewRow,
-  botRowKey } from '../net/BotApi';
+import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow, BotViewAction,
+  BotViewRow, botRowKey } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
@@ -482,6 +482,8 @@ struct Index {
   /** DS-Bot 会话页的输入框内容与滚动器。 */
   @State botInput: string = '';
   @State botSettingsOpen: boolean = false;
+  /** 密钥卡片里正在输入的值（按请求 id，不落盘）。 */
+  @State botSecretDraft: Record<string, string> = {};
   private botListScroller: Scroller = new Scroller();
   @State botsLoading: boolean = false;
   @State botsError: string = '';
@@ -11529,6 +11531,87 @@ struct Index {
       .borderRadius(10)
       .border({ width: 1, color: this.pal().border })
     }
+    // 密钥卡片：Bot 在等一个密钥（root 密码、token…），填完直接存进它的保险库
+    ForEach(this.runtime.botSecretCards(), (row: BotSecretRow) => {
+      Column({ space: 6 }) {
+        Text(this.tr('Bot 在等一个密钥') + (row.name.length > 0 ? ' · ' + row.name : ''))
+          .fontSize(this.fs(12))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal().text)
+          .width('100%')
+        if (row.purpose.length > 0) {
+          Text(row.purpose)
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text2)
+            .maxLines(3)
+            .width('100%')
+        }
+        Row({ space: 8 }) {
+          TextInput({ text: this.botSecretDraft[row.id] !== undefined ? this.botSecretDraft[row.id] : '',
+            placeholder: this.tr('在这里填入（不会进聊天记录）') })
+            .type(InputType.Password)
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(this.fs(12))
+            .backgroundColor(this.pal().inputBg)
+            .fontColor(this.pal().text)
+            .placeholderColor(this.pal().text3)
+            .borderRadius(10)
+            .border({ width: 1, color: this.pal().border })
+            .padding({ left: 10, right: 10 })
+            .onChange((value: string) => {
+              const next: Record<string, string> = {};
+              for (const key of Object.keys(this.botSecretDraft)) {
+                next[key] = this.botSecretDraft[key];
+              }
+              next[row.id] = value;
+              this.botSecretDraft = next;
+            })
+        }
+        .width('100%')
+        Row({ space: 8 }) {
+          Text(this.tr('取消请求'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor(this.pal().chip)
+            .borderRadius(8)
+            .onClick(() => {
+              this.runtime.answerBotSecretCancel(row.id).catch(() => undefined);
+            })
+          Text(this.tr('用已有密钥'))
+            .fontSize(this.fs(11))
+            .fontColor('#22D3EE')
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor('rgba(34,211,238,0.12)')
+            .borderRadius(8)
+            .onClick(() => {
+              this.runtime.answerBotSecretAllow(row.id).catch(() => undefined);
+            })
+          Text(this.tr('保存'))
+            .fontSize(this.fs(11))
+            .fontColor('#34D399')
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .backgroundColor('rgba(52,211,153,0.12)')
+            .borderRadius(8)
+            .onClick(() => {
+              const value: string = this.botSecretDraft[row.id] !== undefined
+                ? this.botSecretDraft[row.id] : '';
+              if (value.length === 0) {
+                return;
+              }
+              this.runtime.answerBotSecretSet(row.id, value).catch(() => undefined);
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(10)
+      .backgroundColor(this.pal().card)
+      .borderRadius(10)
+      .border({ width: 1, color: 'rgba(245,166,35,0.45)' })
+    }, (row: BotSecretRow) => 'sec:' + row.id)
+
     // 任务胶囊：有活在跑时一条，显示数量与取消
     if (this.botTaskCountUi > 0 || this.botRunningUi) {
       Row({ space: 8 }) {

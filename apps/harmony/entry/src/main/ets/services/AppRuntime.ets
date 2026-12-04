@@ -16,7 +16,7 @@ import { HostSkill, WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } fro
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
-import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotTeam, BotViewRow,
+import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow, BotTeam, BotViewRow,
   parseBotNotices, parseBotRows, parseBotTeam, botRowKey } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
@@ -1474,6 +1474,52 @@ export class AppRuntime {
       const value: Record<string, Object> = await api.notices(0, 0);
       this.botNotices = parseBotNotices(value).reverse();
       this.notify();
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 当前 Bot 的密钥卡片（按 botId 过滤）。 */
+  botSecretCards(): BotSecretRow[] {
+    const out: BotSecretRow[] = [];
+    for (const row of this.botTeam.secrets) {
+      if (this.botTargetKind === 'bot' && row.botId === this.botTargetId) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  /** 密钥卡片：保存 / 用已有 / 取消。 */
+  async answerBotSecretSet(requestId: string, value: string): Promise<void> {
+    await this.runBotSecret('secret-set', requestId, value);
+  }
+
+  async answerBotSecretAllow(requestId: string): Promise<void> {
+    await this.runBotSecret('secret-allow', requestId, '');
+  }
+
+  async answerBotSecretCancel(requestId: string): Promise<void> {
+    await this.runBotSecret('secret-cancel', requestId, '');
+  }
+
+  private async runBotSecret(kind: string, requestId: string, value: string): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      if (kind === 'secret-set') {
+        await api.secretSet(requestId, value);
+      } else if (kind === 'secret-allow') {
+        await api.secretAllow(requestId);
+      } else {
+        await api.secretCancel(requestId);
+      }
+      LinkLog.write('bot', '密钥卡片 ' + kind + ' id=' + requestId.slice(0, 8));
+      await this.refreshBotTeam();
+      await this.loadBotPage(false);
     } catch (error) {
       this.botError = errorMessage(error);
       this.notify();

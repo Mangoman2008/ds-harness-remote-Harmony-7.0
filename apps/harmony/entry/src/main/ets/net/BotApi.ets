@@ -115,12 +115,25 @@ export class BotViewRow {
   actions: BotViewAction[] = [];
 }
 
+/** Bot 请求的密钥（state.secretRequests，等到用户在卡片上填/允许/取消）。 */
+export class BotSecretRow {
+  id: string = '';
+  botId: string = '';
+  name: string = '';
+  purpose: string = '';
+  /** vault：存进保险库；ref：一次性引用；file：落成文件。 */
+  delivery: string = 'vault';
+  sessionId: string = '';
+  at: number = 0;
+}
+
 export class BotTeam {
   bots: BotCardRow[] = [];
   rooms: BotCardRow[] = [];
   cards: BotCardRow[] = [];
   tasks: BotTaskRow[] = [];
   approvals: BotApprovalRow[] = [];
+  secrets: BotSecretRow[] = [];
   questions: BotQuestionRow[] = [];
   views: BotViewRow[] = [];
   readOnly: boolean = false;
@@ -319,6 +332,21 @@ export class BotApi {
     return await this.call('file-download', payload);
   }
 
+  /** 密钥卡片：保存用户填的值。 */
+  async secretSet(requestId: string, value: string): Promise<Record<string, Object>> {
+    return await this.call('secret-set', { 'requestId': requestId, 'value': value });
+  }
+
+  /** 密钥卡片：用保险库里已有的同名密钥放行。 */
+  async secretAllow(requestId: string): Promise<Record<string, Object>> {
+    return await this.call('secret-allow', { 'requestId': requestId });
+  }
+
+  /** 密钥卡片：取消这次请求。 */
+  async secretCancel(requestId: string): Promise<Record<string, Object>> {
+    return await this.call('secret-cancel', { 'requestId': requestId });
+  }
+
   /** 记忆（某个 Bot 或群）。 */
   async memoryView(botId: string, roomId: string): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = {};
@@ -448,6 +476,35 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       one.reason = jsonStr(row, 'reason', '');
       one.at = jsonNum(row, 'at', 0);
       team.approvals.push(one);
+    }
+  }
+  // 密钥请求：state.secretRequests 是 botId → [{ id, name, purpose, delivery, status }]
+  const secretRequests: Record<string, Object> | undefined = asRecord(value['secretRequests']);
+  if (secretRequests !== undefined) {
+    for (const key of Object.keys(secretRequests)) {
+      const list: Object[] | undefined = asArray(secretRequests[key]);
+      if (list === undefined) {
+        continue;
+      }
+      for (const item of list) {
+        const row: Record<string, Object> | undefined = asRecord(item);
+        if (row === undefined) {
+          continue;
+        }
+        const status: string = jsonStr(row, 'status', 'pending');
+        if (status !== 'pending') {
+          continue;
+        }
+        const one: BotSecretRow = new BotSecretRow();
+        one.id = jsonStr(row, 'id', '');
+        one.botId = key;
+        one.name = jsonStr(row, 'name', '');
+        one.purpose = jsonStr(row, 'purpose', '');
+        one.delivery = jsonStr(row, 'delivery', 'vault');
+        one.sessionId = jsonStr(row, 'sessionId', '');
+        one.at = jsonNum(row, 'at', 0);
+        team.secrets.push(one);
+      }
     }
   }
   // 提问：state.questions 是 sessionId → { id, question, options }

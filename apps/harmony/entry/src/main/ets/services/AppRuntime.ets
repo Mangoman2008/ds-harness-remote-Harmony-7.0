@@ -849,6 +849,8 @@ export class AppRuntime {
   botError: string = '';
   botHasMore: boolean = false;
   private botCursor: Record<string, Object> | null = null;
+  /** 空段自动往回翻的次数上限（防死循环）。 */
+  private botAutoBack: number = 0;
   /** 是否用「加载更早」翻过历史：翻过之后轮询不能再整页替换、清游标。 */
   private botOlderLoaded: boolean = false;
   /** 「保留已翻历史」日志上次的行数：轮询每 2 秒重复同一件事时不重复记。 */
@@ -900,6 +902,7 @@ export class AppRuntime {
     this.botTargetSession = sessionId;
     this.botRows = [];
     this.botCursor = null;
+    this.botAutoBack = 0;
     this.botHasMore = false;
     this.botOlderLoaded = false;
     this.botKeptLogged = 0;
@@ -969,6 +972,12 @@ export class AppRuntime {
     const rows: BotRow[] = parseBotRows(value);
     const pageCursor: Record<string, Object> | null = asRecord(value['cursor']) !== undefined
       ? asRecord(value['cursor']) as Record<string, Object> : null;
+    if (!older && rows.length === 0 && pageCursor !== null && this.botAutoBack < 6) {
+      // 当前段是空的，但主机说还有更早的段：自动往回翻，别让会话看起来是空的
+      this.botAutoBack += 1;
+      await this.loadBotPage(true);
+      return;
+    }
     // 排查用：主机到底给了什么（空会话 vs 结构不认识，一眼可分）
     const items: Object[] | undefined = asArray(value['items']);
     LinkLog.write('bot', 'chat kind=' + this.botTargetKind + ' items=' + (items === undefined ? -1 : items.length)

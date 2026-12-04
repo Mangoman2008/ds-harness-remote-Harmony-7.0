@@ -855,6 +855,8 @@ export class AppRuntime {
    * 这期间退出再进来，本地那条不能丢（丢了就像“发出去不见了”）。
    */
   private botPendingEcho: Record<string, BotRow[]> = {};
+  /** 待回显行是否已经从沙箱读回。 */
+  private botEchoLoaded: boolean = false;
   /** 空段自动往回翻的次数上限（防死循环）。 */
   private botAutoBack: number = 0;
   /** 是否用「加载更早」翻过历史：翻过之后轮询不能再整页替换、清游标。 */
@@ -1486,6 +1488,109 @@ export class AppRuntime {
     }
   }
 
+  /** 待回显行的落盘路径（沙箱内，退出/升级后还在）。 */
+  private echoFilePath(): string {
+    return this.filesDir.length > 0 ? this.filesDir + '/bot-pending-echo.json' : '';
+  }
+
+  /** 把待回显行写盘：只存必要字段，体积很小。 */
+  private savePendingEchoFile(): void {
+    const path: string = this.echoFilePath();
+    if (path.length === 0) {
+      return;
+    }
+    try {
+      const out: Record<string, Object> = {};
+      for (const key of Object.keys(this.botPendingEcho)) {
+        const rows: BotRow[] = this.botPendingEcho[key];
+        if (rows.length === 0) {
+          continue;
+        }
+        const list: Record<string, Object>[] = [];
+        for (const row of rows) {
+          const one: Record<string, Object> = {
+            'id': row.id, 'kind': row.kind, 'text': row.text, 'time': row.time
+          };
+          list.push(one);
+        }
+        out[key] = list;
+      }
+      const file: fileIo.File = fileIo.openSync(path,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(file.fd, JSON.stringify(out));
+      } finally {
+        fileIo.closeSync(file);
+      }
+    } catch (error) {
+      // 写不进去就当没有，不影响发消息
+    }
+  }
+
+  /** 启动/首次打开会话时读回待回显行。 */
+  private loadPendingEchoFile(): void {
+    if (this.botEchoLoaded) {
+      return;
+    }
+    this.botEchoLoaded = true;
+    const path: string = this.echoFilePath();
+    if (path.length === 0) {
+      return;
+    }
+    try {
+      if (!fileIo.accessSync(path)) {
+        return;
+      }
+      const file: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+      let text: string = '';
+      try {
+        const stat: fileIo.Stat = fileIo.statSync(file.fd);
+        const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
+        fileIo.readSync(file.fd, buffer);
+        const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+        text = decoder.decodeToString(new Uint8Array(buffer));
+      } finally {
+        fileIo.closeSync(file);
+      }
+      if (text.length === 0) {
+        return;
+      }
+      const root: Record<string, Object> | undefined = asRecord(JSON.parse(text) as Object);
+      if (root === undefined) {
+        return;
+      }
+      const cutoff: number = Date.now() - 10 * 60 * 1000;
+      const next: Record<string, BotRow[]> = {};
+      for (const key of Object.keys(root)) {
+        const list: Object[] | undefined = asArray(root[key]);
+        if (list === undefined) {
+          continue;
+        }
+        const rows: BotRow[] = [];
+        for (const item of list) {
+          const one: Record<string, Object> | undefined = asRecord(item);
+          if (one === undefined) {
+            continue;
+          }
+          const row: BotRow = new BotRow();
+          row.id = jsonStr(one, 'id', '');
+          row.kind = jsonStr(one, 'kind', 'user');
+          row.text = jsonStr(one, 'text', '');
+          row.time = jsonNum(one, 'time', 0);
+          if (row.time >= cutoff && row.text.length > 0) {
+            rows.push(row);
+          }
+        }
+        if (rows.length > 0) {
+          next[key] = rows;
+        }
+      }
+      this.botPendingEcho = next;
+    } catch (error) {
+      // 文件损坏就忽略
+    }
+  }
+
   /** 记下一条本地行，等主机回显后再删。 */
   private rememberPendingEcho(row: BotRow): void {
     if (this.botTargetId.length === 0) {
@@ -1497,10 +1602,12 @@ export class AppRuntime {
     next.push(row);
     const cutoff: number = Date.now() - 10 * 60 * 1000;
     this.botPendingEcho[key] = next.filter((one: BotRow) => one.time >= cutoff).slice(-20);
+    this.savePendingEchoFile();
   }
 
   /** 进入会话后，把上次没回显的行补回来（已在列表里的跳过）。 */
   private restorePendingEcho(): void {
+    this.loadPendingEchoFile();
     if (this.botTargetId.length === 0) {
       return;
     }

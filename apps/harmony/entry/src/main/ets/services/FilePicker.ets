@@ -131,3 +131,24 @@ function displayName(uri: string): string {
   const last: string = parts.length > 0 ? parts[parts.length - 1] : '';
   return last.length > 0 ? decodeURIComponent(last) : 'file';
 }
+
+/**
+ * 把一段字节存到用户选的位置（下载/保存用）。
+ * 走系统「保存」选择器，不申请额外存储权限；返回保存后的 URI（取消返回空串）。
+ */
+export async function saveBytesToUserPick(bytes: Uint8Array, fileName: string): Promise<string> {
+  const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+  options.newFileNames = [fileName];
+  const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
+  const uris: string[] = await documentPicker.save(options);
+  if (uris.length === 0) {
+    return '';
+  }
+  const file: fs.File = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+  try {
+    fs.writeSync(file.fd, bytes.buffer as ArrayBuffer);
+  } finally {
+    fs.closeSync(file);
+  }
+  return uris[0];
+}

@@ -222,6 +222,10 @@ function buildEnglish(): Map<string, string> {
   map.set('已加载：', 'Loaded: ');
   map.set('没有找到可用素材，继续用 emoji', 'No usable assets found, staying on emoji');
   map.set('思考', 'Thinking');
+  map.set('保存', 'Save');
+  map.set('已保存', 'Saved');
+  map.set('保存失败：', 'Save failed: ');
+  map.set('读取图片失败：', 'Could not read the image: ');
   map.set('已复制整段代码', 'Code block copied');
   map.set('复制回复', 'Copy reply');
   map.set('未分组', 'Ungrouped');

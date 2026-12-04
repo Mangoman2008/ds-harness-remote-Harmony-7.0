@@ -37,7 +37,7 @@ import { DshWebGrant } from '../net/DshWebGrant';
 import { CrossDeviceCapture } from '../services/CrossDeviceCapture';
 import { CollaborationServiceFilter, CollaborationDeviceFilterType, createCollaborationServiceMenuItems,
   CollaborationServiceStateDialog } from '@kit.ServiceCollaborationKit';
-import { MAX_FILE_BYTES, FilePickOutcome, PickedFile, SKIP_TOO_LARGE, SkippedFile, pickFiles } from '../services/FilePicker';
+import { MAX_FILE_BYTES, FilePickOutcome, PickedFile, SKIP_TOO_LARGE, SkippedFile, pickFiles, saveBytesToUserPick } from '../services/FilePicker';
 import { SavedProfile } from '../services/SecureStore';
 import { PromptFilePart, PromptImagePart } from '../net/HarnessClient';
 import { RtcBridge } from '../services/RtcBridge';
@@ -9564,9 +9564,68 @@ struct Index {
     return this.images.has(this.previewSrc);
   }
 
+  /** 把当前预览的图存下来：data: URL 直接解码，本地路径走工作区读文件。 */
+  private savePreviewImage(): void {
+    const src: string = this.previewSrc;
+    if (src.length === 0) {
+      return;
+    }
+    const stamp: string = '' + Date.now();
+    const name: string = 'dsh-image-' + stamp + '.png';
+    const write = (bytes: Uint8Array): void => {
+      saveBytesToUserPick(bytes, name).then((uri: string) => {
+        if (uri.length > 0) {
+          promptAction.showToast({ message: this.tr('已保存') });
+        }
+      }).catch((error: Error) => {
+        promptAction.showToast({ message: this.tr('保存失败：') + error.message });
+      });
+    };
+    if (src.startsWith('data:')) {
+      const comma: number = src.indexOf(',');
+      const base64: string = comma > 0 ? src.substring(comma + 1) : '';
+      const helper: util.Base64Helper = new util.Base64Helper();
+      write(helper.decodeSync(base64));
+      return;
+    }
+    this.runtime.readFileBuffer(src).then((buffer: ArrayBuffer) => {
+      write(new Uint8Array(buffer));
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.tr('读取图片失败：') + error.message });
+    });
+  }
+
   @Builder
   ImagePreviewOverlay() {
     Stack({ alignContent: Alignment.Center }) {
+      // 右上角：保存到本机（系统保存选择器，不需要额外权限）
+      Row({ space: 8 }) {
+        Blank()
+        Text(this.tr('保存'))
+          .fontSize(this.fs(12))
+          .fontColor('#FFFFFF')
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+          .backgroundColor('rgba(255,255,255,0.18)')
+          .borderRadius(16)
+          .onClick(() => {
+            this.savePreviewImage();
+          })
+        Text('✕')
+          .fontSize(this.fs(14))
+          .fontColor('#FFFFFF')
+          .width(30)
+          .height(30)
+          .textAlign(TextAlign.Center)
+          .backgroundColor('rgba(255,255,255,0.18)')
+          .borderRadius(15)
+          .onClick(() => {
+            this.previewActive = false;
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 44 })
+      .position({ x: 0, y: 0 })
+      .zIndex(2)
       Column()
         .width('100%')
         .height('100%')

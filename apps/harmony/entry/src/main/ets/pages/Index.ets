@@ -9316,17 +9316,31 @@ struct Index {
           this.MdImage(line)
         } else if (line.codeLines.length > 0) {
           Column({ space: 0 }) {
-            if (line.codeLang.length > 0) {
-              // 语言名只是标签，放右上角小字，别当正文第一行
-              Row() {
-                Blank()
+            // 右上角：语言名 + 复制按钮（长按整块也能复制，但按钮更明确）
+            Row({ space: 8 }) {
+              Blank()
+              if (line.codeLang.length > 0) {
                 Text(line.codeLang)
                   .fontSize(this.fs(9))
                   .fontColor(this.pal().text3)
               }
-              .width('100%')
-              .padding({ right: 8, top: 5 })
+              Text(this.tr('复制'))
+                .fontSize(this.fs(10))
+                .fontColor('#22D3EE')
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .backgroundColor('rgba(34,211,238,0.12)')
+                .borderRadius(6)
+                .onClick(() => {
+                  const data: pasteboard.PasteData = pasteboard.createData(
+                    pasteboard.MIMETYPE_TEXT_PLAIN,
+                    line.codeLines.join(String.fromCharCode(10)));
+                  pasteboard.getSystemPasteboard().setData(data).then(() => {
+                    promptAction.showToast({ message: this.tr('已复制整段代码') });
+                  }).catch(() => undefined);
+                })
             }
+            .width('100%')
+            .padding({ right: 8, top: 5, bottom: 2 })
             Column({ space: 0 }) {
               ForEach(line.codeLines, (codeLine: string, ci: number) => {
                 Text(codeLine.length > 0 ? codeLine : ' ')

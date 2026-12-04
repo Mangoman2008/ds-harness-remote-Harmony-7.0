@@ -982,7 +982,8 @@ export class AppRuntime {
     const items: Object[] | undefined = asArray(value['items']);
     LinkLog.write('bot', 'chat kind=' + this.botTargetKind + ' items=' + (items === undefined ? -1 : items.length)
       + ' rows=' + rows.length + ' cursor=' + (pageCursor === null ? 'null' : 'set')
-      + (items !== undefined && items.length > 0 ? ' first=' + jsonStr(asRecord(items[0]) ?? {}, 'kind', '?') : ''));
+      + (items !== undefined && items.length > 0
+        ? ' first=' + JSON.stringify(items[0]).substring(0, 320) : ''));
     this.botRunningHost = asBool(value['running']) === true;
     this.applyBotRunning();
     this.botSpeaking = jsonStr(value, 'speaking', '');

@@ -11559,6 +11559,7 @@ struct Index {
               LinkLog.write('bot', '点击目录行 room=' + room.id);
               this.runtime.openBotTarget('room', room.id, room.title, room.sessionId)
                 .then(() => {
+                  this.botRowsUi = this.runtime.botRows.slice();
                   this.scheduleBotScrollToEnd();
                   if (this.runtime.botError.length > 0) {
                     promptAction.showToast({ message: this.tr('打开会话失败：') + this.runtime.botError });

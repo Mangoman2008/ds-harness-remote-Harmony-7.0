@@ -17,6 +17,7 @@ import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
 import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow, BotViewAction,
   BotViewRow, botRowKey } from '../net/BotApi';
+import { BOT_ORIGIN, botApprovalToChatItem, botRowToChatItem, botRowVisible } from '../services/BotChatAdapter';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
@@ -547,6 +548,13 @@ struct Index {
   @State botInboxOpenUi: boolean = false;
   @State botTaskCountUi: number = 0;
   @State botRowsUi: BotRow[] = [];
+  /**
+   * BotRow 适配后的主会话行（只读投影，Bot 数据源仍是 runtime.botRows）。
+   * 列表只渲染这一份，渲染入口和主会话同一个 MessageRow。
+   */
+  @State botChatRowsUi: ChatItem[] = [];
+  /** Bot 会话是否贴底：和主会话 stickToBottom 同一套判定，用户往上翻历史时不再拽回。 */
+  @State botStickToBottom: boolean = true;
   @State botBotsUi: BotCardRow[] = [];
   @State botRoomsUi: BotCardRow[] = [];
   @State botNoticesUi: BotNotice[] = [];
@@ -1146,6 +1154,7 @@ struct Index {
         : '';
       // 换了会话/退回目录：清掉贴底指纹，下次进会话要重新贴到底
       this.botLastRowKey = '';
+      this.botStickToBottom = true;
     }
     const depthNow: string = rt.botTargetId.length > 0 ? 'conversation' : 'catalog';
     if (this.botDepth !== depthNow) {
@@ -1182,8 +1191,10 @@ struct Index {
     if (this.botTaskCountUi !== tasks) {
       this.botTaskCountUi = tasks;
     }
-    if (this.botRowsUi !== rt.botRows) {
-      this.botRowsUi = rt.botRows.slice();
+    // runtime.botRows 每次变更都是整份换引用（concat/filter/slice），
+    // 所以用引用判断要不要重算投影，别每次 notify 都把几百行重新 new 一遍。
+    if (this.botRowsSource !== rt.botRows) {
+      this.syncBotRowsUi();
       // 只在「最后一行变了」时贴底：往更早翻页是把行插到前面，那种不该把视图拽回底部
       const last: BotRow | undefined = rt.botRows.length > 0 ? rt.botRows[rt.botRows.length - 1] : undefined;
       // 用和 ForEach 同一个稳定 key：以前用 seq+文本长度，连发两条同长度消息时 key 不变，
@@ -1191,6 +1202,8 @@ struct Index {
       const lastKey: string = last === undefined ? '' : botRowKey(last);
       if (lastKey !== this.botLastRowKey) {
         this.botLastRowKey = lastKey;
+        // 是否真的滚由 scheduleBotScrollToEnd 里的贴底判定决定：
+        // 用户往上翻历史时这里只更新指纹，不把视图拽回底部。
         this.scheduleBotScrollToEnd();
       }
     }
@@ -1247,13 +1260,50 @@ struct Index {
     }
   }
 
+  /** 上一次投影用的 runtime.botRows 引用（数组整份替换，引用变了才重算）。 */
+  private botRowsSource: BotRow[] = [];
+
+  /** 把 runtime.botRows 镜像进界面：原始行（判定用）+ 适配后的主会话行（渲染用）。 */
+  private syncBotRowsUi(): void {
+    this.botRowsSource = this.runtime.botRows;
+    this.botRowsUi = this.runtime.botRows.slice();
+    this.botChatRowsUi = this.botChatRowsFrom(this.botRowsUi);
+  }
+
+  /**
+   * BotRow → ChatItem 投影（空行不投影，和以前一样不画空气泡）。
+   * 只在数据源变化时整批重算，@Builder 里不再逐行 new 对象。
+   */
+  private botChatRowsFrom(rows: BotRow[]): ChatItem[] {
+    const out: ChatItem[] = [];
+    for (const row of rows) {
+      if (!botRowVisible(row)) {
+        continue;
+      }
+      out.push(botRowToChatItem(row));
+    }
+    return out;
+  }
+
+  /** Bot 列表行的稳定 key：seq/id/time 与 botRowKey 同口径，本地回显的 local: id 也在里面。 */
+  private botChatItemKey(item: ChatItem): string {
+    return item.seq + '|' + item.id + '|' + item.timestamp + '|' + item.kind
+      + '|' + item.text.length + (item.botLive ? '|l' : '');
+  }
+
   /**
    * 新消息落地后贴到列表底部。
    * 一次性 scrollEdge 常常在新行还没排版时执行（测出来停在倒数第二行），
    * 所以延后一帧再补一次；连续到达的消息合并成一次，不会互相打断。
+   *
+   * 判定与主会话 stickToBottom 同一套：用户往上翻历史（botStickToBottom=false）时
+   * 这里直接不动，2 秒轮询整页刷新也不会把视图拽回底部。
    */
   private scheduleBotScrollToEnd(): void {
     if (!this.botsOpen || this.botTargetIdUi.length === 0) {
+      return;
+    }
+    if (!this.botStickToBottom) {
       return;
     }
     if (this.botScrollTimer >= 0) {
@@ -1261,6 +1311,10 @@ struct Index {
     }
     this.botScrollTimer = setTimeout(() => {
       this.botScrollTimer = -1;
+      // 定时器还没触发时用户可能已经往上翻了：再判一次
+      if (!this.botStickToBottom) {
+        return;
+      }
       try {
         this.botListScroller.scrollEdge(Edge.Bottom);
       } catch (error) {
@@ -1268,6 +1322,9 @@ struct Index {
       }
       // 排版完成后再补一次，否则偶尔停在倒数第二行
       setTimeout(() => {
+        if (!this.botStickToBottom) {
+          return;
+        }
         try {
           this.botListScroller.scrollEdge(Edge.Bottom);
         } catch (error) {
@@ -1275,6 +1332,12 @@ struct Index {
         }
       }, 220);
     }, 90);
+  }
+
+  /** Bot 会话「回到最新」：恢复自动贴底并立刻滚到底（和主会话那颗胶囊同一个语义）。 */
+  private botScrollToLatest(): void {
+    this.botStickToBottom = true;
+    this.scheduleBotScrollToEnd();
   }
 
   private sameStrings(a: string[], b: string[]): boolean {
@@ -9510,7 +9573,11 @@ struct Index {
 
   @Builder
   MessageRow(item: ChatItem) {
-    if (item.kind === 'user') {
+    if (item.origin === BOT_ORIGIN) {
+      // Bot 适配行：数据源仍是 BotRow，只是借主会话这一个行入口渲染。
+      // 不走下面的 streaming / 工具行 / 分叉 / 引用分支。
+      this.BotMessageRow(item)
+    } else if (item.kind === 'user') {
       Row() {
         // 纵向容器：气泡在上，排队状态和时间在下（横向排时状态会被宽气泡挤出屏幕）
         Column({ space: 4 }) {
@@ -10917,6 +10984,55 @@ struct Index {
     });
   }
 
+  /**
+   * 助手正文消息体：心跳折叠 / 敏感打码 / 长文折叠 / Markdown + 文件卡。
+   * 主会话 AssistantRow 与 Bot 会话（BotMessageRow）共用这一份；
+   * streaming 由调用方给：主会话传 item.streaming，Bot 传 botLive（只借光标，不是流式）。
+   */
+  @Builder
+  AssistantTextBody(item: ChatItem, streaming: boolean) {
+    if (item.text.length > 0 && this.heartbeatBody(item).length > 0) {
+      // 巡检心跳：默认只显示可读正文，标签原文折叠起来
+      this.MarkdownText(this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item),
+        streaming)
+      Text(this.heartbeatOpen(item) ? this.tr('收起巡检原文') : this.tr('查看巡检原文'))
+        .fontSize(this.fs(11))
+        .fontColor('#22D3EE')
+        .padding({ top: 2, bottom: 2 })
+        .onClick(() => {
+          this.toggleHeartbeat(item);
+        })
+    } else if (item.text.length > 0) {
+      // 敏感内容（Key/Token）默认打码，点一下看原文
+      if (this.showsMaskedHint(item)) {
+        Text(this.tr('已遮挡敏感内容 · 点此看原文'))
+          .fontSize(this.fs(10))
+          .fontColor('#22D3EE')
+          .padding({ top: 2, bottom: 2 })
+          .onClick(() => {
+            this.revealedSecrets = this.revealedSecrets.concat([item.id]);
+          })
+      }
+      // 长回复先折叠到 18 行，避免一条消息把整屏占满
+      if (this.isLongCollapsed(item)) {
+        this.MarkdownText(this.collapseText(this.bubbleText(item)), streaming)
+        Text(this.tr('展开全文') + ' · ' + this.textLineCount(item.text) + this.tr(' 行'))
+          .fontSize(this.fs(11))
+          .fontColor('#22D3EE')
+          .padding({ top: 2, bottom: 2 })
+          .onClick(() => {
+            this.expandedMessages = this.expandedMessages.concat([item.id]);
+          })
+      } else {
+        this.MarkdownText(this.bubbleText(item), streaming)
+      }
+    }
+    // 助手交付的本机文件：行内代码绝对路径 / markdown 本地链接，点卡开现有预览
+    if (this.hasMessageFileCards(item)) {
+      this.MessageFileCards(this.visibleFileCardText(item))
+    }
+  }
+
   @Builder
   AssistantRow(item: ChatItem) {
     Row() {
@@ -10977,46 +11093,7 @@ struct Index {
             .borderRadius(8)
             .alignItems(HorizontalAlign.Start)
           }
-          if (item.text.length > 0 && this.heartbeatBody(item).length > 0) {
-            // 巡检心跳：默认只显示可读正文，标签原文折叠起来
-            this.MarkdownText(this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item),
-              item.streaming)
-            Text(this.heartbeatOpen(item) ? this.tr('收起巡检原文') : this.tr('查看巡检原文'))
-              .fontSize(this.fs(11))
-              .fontColor('#22D3EE')
-              .padding({ top: 2, bottom: 2 })
-              .onClick(() => {
-                this.toggleHeartbeat(item);
-              })
-          } else if (item.text.length > 0) {
-            // 敏感内容（Key/Token）默认打码，点一下看原文
-            if (this.showsMaskedHint(item)) {
-              Text(this.tr('已遮挡敏感内容 · 点此看原文'))
-                .fontSize(this.fs(10))
-                .fontColor('#22D3EE')
-                .padding({ top: 2, bottom: 2 })
-                .onClick(() => {
-                  this.revealedSecrets = this.revealedSecrets.concat([item.id]);
-                })
-            }
-            // 长回复先折叠到 18 行，避免一条消息把整屏占满
-            if (this.isLongCollapsed(item)) {
-              this.MarkdownText(this.collapseText(this.bubbleText(item)), item.streaming)
-              Text(this.tr('展开全文') + ' · ' + this.textLineCount(item.text) + this.tr(' 行'))
-                .fontSize(this.fs(11))
-                .fontColor('#22D3EE')
-                .padding({ top: 2, bottom: 2 })
-                .onClick(() => {
-                  this.expandedMessages = this.expandedMessages.concat([item.id]);
-                })
-            } else {
-              this.MarkdownText(this.bubbleText(item), item.streaming)
-            }
-          }
-          // 助手交付的本机文件：行内代码绝对路径 / markdown 本地链接，点卡开现有预览
-          if (this.hasMessageFileCards(item)) {
-            this.MessageFileCards(this.visibleFileCardText(item))
-          }
+          this.AssistantTextBody(item, item.streaming)
           if (item.timestamp > 0) {
             Row({ space: 8 }) {
               Text(formatClock(item.timestamp))
@@ -12418,7 +12495,7 @@ struct Index {
               LinkLog.write('bot', '点击目录行 room=' + room.id);
               this.runtime.openBotTarget('room', room.id, room.title, room.sessionId)
                 .then(() => {
-                  this.botRowsUi = this.runtime.botRows.slice();
+                  this.syncBotRowsUi();
                   this.scheduleBotScrollToEnd();
                   if (this.runtime.botError.length > 0) {
                     promptAction.showToast({ message: this.tr('打开会话失败：') + this.runtime.botError });
@@ -12566,23 +12643,53 @@ struct Index {
             })
         }
       }
-      ForEach(this.botRowsUi, (row: BotRow) => {
+      // Bot 行先投影成主会话的 ChatItem，再走主会话同一个行渲染入口 MessageRow：
+      // 事件行走 NoticeRow、审批走 ApprovalCard，用户/机器人气泡共用 ChatKit 的规格。
+      ForEach(this.botChatRowsUi, (item: ChatItem) => {
         ListItem() {
-          this.BotRowView(row)
+          this.MessageRow(item)
         }
       // key 以解析时补的 seq 打头：主机给的行 id 常常是空串，同一秒里两条正文相同的消息
       // 会撞 key，ForEach 直接丢掉后一条（表现为「最新回复不显示」）。seq 由解析层给，
-      // 翻页时也不会重排；本地回显行（seq=0）靠 id 前缀区分。
-      }, (row: BotRow) => botRowKey(row) + (row.live ? '|l' + row.text.length : '')
+      // 翻页时也不会重排；本地回显行（seq=0）靠 local: 前缀的 id 区分。
+      }, (item: ChatItem) => this.botChatItemKey(item)
         // Bot 会话同主会话：排版档位进 key，改字号/行距立刻重建气泡
         + '|f' + this.uiChatFontStep + 'l' + this.uiChatLeadingStep)
     }
     .layoutWeight(1)
     .width('100%')
     .scrollBar(BarState.Auto)
+    // 和主会话同一套贴底判定：只有用户手动拖动才停止跟随（程序化滚动不产生 touch）
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Move && this.botStickToBottom) {
+        this.botStickToBottom = false;
+      }
+    })
+    .onReachEnd(() => {
+      this.botStickToBottom = true;
+    })
     .onAppear(() => {
+      this.botStickToBottom = true;
       this.botListScroller.scrollEdge(Edge.Bottom);
     })
+
+    // 用户往上翻历史后给一条回到最新的路（和主会话那颗胶囊同一个语义）
+    if (!this.botStickToBottom) {
+      Row() {
+        Text('↓ ' + this.tr('回到最新'))
+          .fontSize(this.fs(11))
+          .fontColor(this.pal().text2)
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .backgroundColor(this.pal().card)
+          .borderRadius(12)
+          .border({ width: 1, color: this.pal().border })
+          .onClick(() => {
+            this.botScrollToLatest();
+          })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
+    }
 
     // 旁问面板：不干扰主对话的一问一答
     if (this.botSideOpenUi) {
@@ -12746,48 +12853,11 @@ struct Index {
       .borderRadius(14)
     }
     // 等我处理的：审批 / 提问 / 交互卡片
+    // 审批卡只共用主会话 ApprovalCard 的外观，回调和数据流仍然是 Bot 自己的：
+    // 允许 → answerBotApproval(id, true)，拒绝 → answerBotApproval(id, false)。
     ForEach(this.botApprovalsUi, (row: BotApprovalRow) => {
-      Column({ space: 6 }) {
-        Text(this.tr('需要批准') + (row.tool.length > 0 ? ' · ' + row.tool : ''))
-          .fontSize(this.fs(12))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal().text)
-          .width('100%')
-        if (row.reason.length > 0) {
-          Text(row.reason)
-            .fontSize(this.fs(11))
-            .fontColor(this.pal().text2)
-            .maxLines(3)
-            .width('100%')
-        }
-        Row({ space: 8 }) {
-          Text(this.tr('拒绝'))
-            .fontSize(this.fs(12))
-            .fontColor(this.pal().danger)
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor(this.pal().dangerSoft)
-            .borderRadius(8)
-            .onClick(() => {
-              this.runtime.answerBotApproval(row.id, false).catch(() => undefined);
-            })
-          Text(this.tr('允许一次'))
-            .fontSize(this.fs(12))
-            .fontColor(this.pal().success)
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor(this.pal().successSoft)
-            .borderRadius(8)
-            .onClick(() => {
-              this.runtime.answerBotApproval(row.id, true).catch(() => undefined);
-            })
-        }
-        .width('100%')
-      }
-      .width('100%')
-      .padding(10)
-      .backgroundColor(this.pal().card)
-      .borderRadius(10)
-      .border({ width: 1, color: 'rgba(248,87,73,0.35)' })
-    }, (row: BotApprovalRow) => 'ap:' + row.id)
+      this.BotApprovalCard(row)
+    }, (row: BotApprovalRow) => 'ap:' + row.id + '|' + row.tool.length + '|' + row.reason.length)
 
     ForEach(this.botQuestionsUi, (row: BotQuestionRow) => {
       Column({ space: 6 }) {
@@ -12986,93 +13056,100 @@ struct Index {
     return formatClock(ms);
   }
 
-  /** 一行消息：用户 / 机器人 / 事件。 */
+  /**
+   * Bot 行的渲染分支（主会话 MessageRow 的 Bot 分支，入口仍是 MessageRow）。
+   * 事件行 / 审批走主会话同一套 NoticeRow / ApprovalCard；用户与机器人气泡共用
+   * ChatKit 的 ChatBubbleView、主会话的 MarkdownText 与 MessageFileCards，
+   * 但保留 Bot 特有的名字、头像、图片引用与 live 时间语义。
+   */
   @Builder
-  BotRowView(row: BotRow) {
-    // 空行（没正文、没图、也没附件名）直接不画，避免出现空气泡
-    if (row.kind !== 'event' && row.text.length === 0
-      && row.imageRefs.length === 0 && row.fileNames.length === 0) {
-      Row().width('100%').height(0)
-    } else if (row.kind === 'event') {
-      Text(row.text.length > 0 ? row.text : row.event)
-        .fontSize(this.fs(10))
-        .fontColor(this.pal().text3)
-        .width('100%')
-        .textAlign(TextAlign.Center)
-        .padding({ top: 2, bottom: 2 })
+  BotMessageRow(item: ChatItem) {
+    if (item.kind === 'notice') {
+      this.NoticeRow(item)
+    } else if (item.kind === 'approval') {
+      // 这里通常不会走到（Bot 审批在列表下方单独渲染），留着是为了「审批被塞进行列表」时也不错
+      this.ApprovalCard(item,
+        () => {
+          this.runtime.answerBotApproval(item.id, true).catch(() => undefined);
+        },
+        () => {
+          this.runtime.answerBotApproval(item.id, false).catch(() => undefined);
+        })
     } else {
       // 单列结构：图片 + 名字 + 气泡（气泡走公共 builder，尺寸与主会话同一套）
       Column({ space: 4 }) {
-        if (row.imageRefs.length > 0) {
-          Column({ space: 4 }) {
-            ForEach(row.imageRefs, (ref: string) => {
-              if (this.botImagesUi[ref] !== undefined) {
-                Image(this.botImagesUi[ref])
-                  .width(160)
-                  .height(160)
-                  .borderRadius(10)
-                  .objectFit(ImageFit.Cover)
-                  .onClick(() => {
-                    this.openPreview(this.botImagesUi[ref]);
-                  })
-              } else {
-                Row({ space: 6 }) {
-                  LoadingProgress().width(12).height(12).color('#22D3EE')
-                  Text(this.tr('图片加载中…'))
-                    .fontSize(this.fs(10))
-                    .fontColor(this.pal().text3)
-                }
-              }
-            }, (ref: string) => 'img:' + ref)
-          }
+        if (item.botImageRefs.length > 0) {
+          this.BotRowImages(item)
         }
-        if (row.kind !== 'user' && row.name.length > 0) {
+        if (item.kind === 'assistant' && item.role.length > 0) {
           Row({ space: 6 }) {
-            if (this.botAvatarsUi[row.botId] !== undefined) {
-              Image(this.botAvatarsUi[row.botId])
+            if (this.botAvatarsUi[item.botId] !== undefined) {
+              Image(this.botAvatarsUi[item.botId])
                 .width(18)
                 .height(18)
                 .borderRadius(9)
                 .objectFit(ImageFit.Cover)
             }
-            Text(row.name)
+            Text(item.role)
               .fontSize(ChatMetrics.metaFont)
-              .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
+              .fontColor(item.botColor.length > 0 ? item.botColor : '#22D3EE')
           }
         }
-        if (row.kind === 'user') {
-          ChatBubbleView('user', row.text,
-            this.botRowClock(row.time, row.live), row.fileNames,
+        if (item.kind === 'user') {
+          ChatBubbleView('user', item.text,
+            this.botRowClock(item.timestamp, item.botLive), item.fileNames,
             this.pal().text, this.pal().inputBg, this.pal().text2, this.pal().text3,
             this.pal().accent, this.pal().accent2,
             this.chatFs(ChatMetrics.bubbleFont) / ChatMetrics.bubbleFont,
             this.chatLineHeight(this.chatFs(ChatMetrics.bubbleFont)))
         } else {
-          // Bot 的回复按 Markdown 渲染：以前用纯文本气泡，`**加粗**`、代码块、链接都原样露出
+          // Bot 的回复走主会话同一个正文消息体（Markdown/表格/代码块 + 文件卡 + 长文折叠）
           Column({ space: 2 }) {
             Column() {
-              this.MarkdownText(row.text, row.live)
+              this.AssistantTextBody(item, item.botLive)
             }
             .width('100%')
             .padding({ left: 12, right: 12, top: 9, bottom: 9 })
             .backgroundColor(this.pal().inputBg)
             .borderRadius(14)
             .alignItems(HorizontalAlign.Start)
-            // Bot 交付的本机文件也出卡片（和主会话同一套解析/样式）
-            if (!row.live && assistantFileCards(row.text).length > 0) {
-              this.MessageFileCards(row.text)
-            }
-            Text(this.botRowClock(row.time, row.live))
+            Text(this.botRowClock(item.timestamp, item.botLive))
               .fontSize(this.fs(9))
               .fontColor(this.pal().text3)
               .padding({ left: 4 })
           }
           .width('100%')
-          .alignItems(row.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+          .alignItems(HorizontalAlign.Start)
         }
       }
       .width('100%')
-      .alignItems(row.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+      .alignItems(item.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+    }
+  }
+
+  /** Bot 行带的图片：引用是 attachmentId，实际字节在 runtime.botImages 里按引用缓存。 */
+  @Builder
+  BotRowImages(item: ChatItem) {
+    Column({ space: 4 }) {
+      ForEach(item.botImageRefs, (ref: string) => {
+        if (this.botImagesUi[ref] !== undefined) {
+          Image(this.botImagesUi[ref])
+            .width(160)
+            .height(160)
+            .borderRadius(10)
+            .objectFit(ImageFit.Cover)
+            .onClick(() => {
+              this.openPreview(this.botImagesUi[ref]);
+            })
+        } else {
+          Row({ space: 6 }) {
+            LoadingProgress().width(12).height(12).color('#22D3EE')
+            Text(this.tr('图片加载中…'))
+              .fontSize(this.fs(10))
+              .fontColor(this.pal().text3)
+          }
+        }
+      }, (ref: string) => 'img:' + ref)
     }
   }
 
@@ -13091,6 +13168,8 @@ struct Index {
         return;
       }
       this.markSendJustNow();
+      // 用户主动发消息 = 想看自己的消息：恢复贴底（和主会话发送时的处理一致）
+      this.botStickToBottom = true;
       this.runtime.sendBotMessage('', picked).then(() => {
         this.scheduleBotScrollToEnd();
       }).catch((error: Error) => {
@@ -13111,6 +13190,8 @@ struct Index {
         return;
       }
       this.markSendJustNow();
+      // 同 sendBotImages：主动发消息恢复贴底
+      this.botStickToBottom = true;
       this.runtime.sendBotMessage('', [picked]).then(() => {
         this.scheduleBotScrollToEnd();
       }).catch((error: Error) => {
@@ -13166,6 +13247,8 @@ struct Index {
         return;
       }
       this.markSendJustNow();
+      // 同 sendBotImages：主动发文件恢复贴底
+      this.botStickToBottom = true;
       this.runtime.sendBotMessage('', [], files).then(() => {
         this.scheduleBotScrollToEnd();
         promptAction.showToast({ message: this.tr('已发送文件：') + files[0].name });
@@ -13352,6 +13435,8 @@ struct Index {
         return;
       }
       this.runtime.openBotTarget(kind, id, label, sessionId).then(() => {
+        // 换会话：重新贴底（syncBotState 里目标变化时也会复位）
+        this.botStickToBottom = true;
         this.scheduleBotScrollToEnd();
       }).catch(() => undefined);
     })
@@ -13610,10 +13695,10 @@ struct Index {
     }
     this.botInput = '';
     this.markSendJustNow();
+    // 主动发消息恢复贴底，再走统一判定（不再直接 scrollEdge 绕过 botStickToBottom）
+    this.botStickToBottom = true;
     this.runtime.sendBotMessage(text, []).then(() => {
-      setTimeout(() => {
-        this.botListScroller.scrollEdge(Edge.Bottom);
-      }, 120);
+      this.scheduleBotScrollToEnd();
     }).catch((error: Error) => {
       promptAction.showToast({ message: this.tr('发送失败：') + error.message });
     });
@@ -15278,15 +15363,21 @@ struct Index {
     })
   }
 
+  /**
+   * 审批卡外观：主会话与 Bot 共用同一个抽屉、同一对按钮，只有回调不同。
+   * - 主会话：ApprovalRow 注入帧驱动的 respondApproval
+   * - Bot：BotApprovalCard 注入 answerBotApproval
+   * 数据流不在这里，两个会话各走各的。
+   */
   @Builder
-  ApprovalRow(item: ChatItem) {
+  ApprovalCard(item: ChatItem, onAllow: () => void, onDeny: () => void) {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
         Text('!')
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
           .fontColor('#F5A623')
-        Text('需要批准')
+        Text(this.tr('需要批准'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor('#F5A623')
@@ -15326,7 +15417,7 @@ struct Index {
             .fontColor('#FFFFFF')
             .borderRadius(12)
             .onClick(() => {
-              this.runtime.respondApproval(item, true);
+              onAllow();
             })
           Button(this.tr('拒绝'))
             .layoutWeight(1)
@@ -15337,7 +15428,7 @@ struct Index {
             .borderRadius(12)
             .border({ width: 1, color: 'rgba(248,87,73,0.35)' })
             .onClick(() => {
-              this.runtime.respondApproval(item, false);
+              onDeny();
             })
         }
         .width('100%')
@@ -15353,6 +15444,30 @@ struct Index {
     .borderRadius(14)
     .border({ width: 1, color: 'rgba(245,166,35,0.28)' })
     .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 主会话审批卡：外观走 ApprovalCard，回调是原来的帧驱动 respondApproval。 */
+  @Builder
+  ApprovalRow(item: ChatItem) {
+    this.ApprovalCard(item,
+      () => {
+        this.runtime.respondApproval(item, true);
+      },
+      () => {
+        this.runtime.respondApproval(item, false);
+      })
+  }
+
+  /** Bot 审批卡：同一副外观，回调换成 runtime.answerBotApproval（数据流仍是 Bot 自己的）。 */
+  @Builder
+  BotApprovalCard(row: BotApprovalRow) {
+    this.ApprovalCard(botApprovalToChatItem(row),
+      () => {
+        this.runtime.answerBotApproval(row.id, true).catch(() => undefined);
+      },
+      () => {
+        this.runtime.answerBotApproval(row.id, false).catch(() => undefined);
+      })
   }
 
   @Builder

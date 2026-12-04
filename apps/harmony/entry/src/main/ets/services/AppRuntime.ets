@@ -168,6 +168,19 @@ export class ChatItem {
    * 远端没有读文件字节的接口，所以这里只保留「名称 · 大小」用于展示，至少别把消息吞掉。
    */
   files: string[] = [];
+  /**
+   * 适配层标记：'bot' 表示这一行由 `BotRow` 投影而来（services/BotChatAdapter）。
+   * 渲染时走 Bot 分支，不参与主会话的 streaming / 工具行 / 分叉 / 引用逻辑。
+   * 主会话自己产生的行恒为空串。
+   */
+  origin: string = '';
+  /** 以下字段只在 origin === 'bot' 时有值：Bot 行的展示信息，主会话不使用。 */
+  botId: string = '';
+  botColor: string = '';
+  /** Bot 行是否仍在「活」的状态（主机给的 live）：只用于光标与时间戳显隐，不等于 streaming。 */
+  botLive: boolean = false;
+  /** Bot 行带的历史图片引用（attachmentId），渲染时去 runtime.botImages 里取图。 */
+  botImageRefs: string[] = [];
 }
 
 /**

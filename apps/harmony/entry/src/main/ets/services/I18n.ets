@@ -534,6 +534,8 @@ function buildEnglish(): Map<string, string> {
   map.set('需要批准', 'Approval needed');
   map.set('允许一次', 'Allow once');
   map.set('拒绝', 'Reject');
+  map.set('等待批准', 'Waiting for approval');
+  map.set('已停止', 'Stopped');
   map.set('主机在等你回答', 'The host is waiting for your answer');
   map.set('卡片', 'Card');
   map.set('图', 'Image');

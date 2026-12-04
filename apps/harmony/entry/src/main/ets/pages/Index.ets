@@ -11048,8 +11048,9 @@ struct Index {
               })
               // 只要这轮还在跑、正文还没出来，就滚（item.streaming 有时比 generating 晚一拍，
               // 只认 streaming 会出现「思考不动」；两个条件取或更稳）
-              if ((item.streaming || this.generating) && item.text.length === 0
-                && item.reasoning.length > 0) {
+              // 只要这轮还在跑、有思考文本，就用「解码」效果展示；不再要求正文为空
+              // （正文往往一开始就有几个字，旧条件会立刻退回静态文本，看起来就是“不动”）
+              if ((item.streaming || this.generating) && item.reasoning.length > 0) {
                 // 正在思考、还没出正文：黑客帝国式「字符雨」——字符随机跳动，
                 // 中间偶尔露出真实思考里的词，比机械横滚更像在运算。
                 Column({ space: 1 }) {
@@ -13716,8 +13717,12 @@ struct Index {
     const width: number = this.isLandscape ? 72 : 38;
     this.rainTick = this.rainTick + 1;
     const lines: string[] = ['', ''];
+    let any: boolean = false;
     for (let row = 0; row < 2; row++) {
       const source: string = this.thinkingLineOf(row);
+      if (source.length > 0) {
+        any = true;
+      }
       if (source.length === 0) {
         lines[row] = '';
         continue;
@@ -13737,7 +13742,9 @@ struct Index {
       }
       lines[row] = out;
     }
-    this.thinkingRain = lines;
+    if (any || this.thinkingRain.length === 0) {
+      this.thinkingRain = lines;
+    }
   }
 
   /** 取真实思考文本的倒数第 row+1 行（1 = 最后一行），压成单行并截尾。 */

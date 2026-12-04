@@ -10304,34 +10304,6 @@ struct Index {
   @Builder
   ImagePreviewOverlay() {
     Stack({ alignContent: Alignment.Center }) {
-      // 右上角：保存到本机（系统保存选择器，不需要额外权限）
-      Row({ space: 8 }) {
-        Blank()
-        Text(this.tr('保存'))
-          .fontSize(this.fs(12))
-          .fontColor('#FFFFFF')
-          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-          .backgroundColor('rgba(255,255,255,0.18)')
-          .borderRadius(16)
-          .onClick(() => {
-            this.savePreviewImage();
-          })
-        Text('✕')
-          .fontSize(this.fs(14))
-          .fontColor('#FFFFFF')
-          .width(30)
-          .height(30)
-          .textAlign(TextAlign.Center)
-          .backgroundColor('rgba(255,255,255,0.18)')
-          .borderRadius(15)
-          .onClick(() => {
-            this.previewActive = false;
-          })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 44 })
-      .position({ x: 0, y: 0 })
-      .zIndex(2)
       Column()
         .width('100%')
         .height('100%')
@@ -10430,7 +10402,16 @@ struct Index {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        Text('关闭')
+        Text(this.tr('保存'))
+          .fontSize(this.fs(13))
+          .fontColor('#FFFFFF')
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor('rgba(255,255,255,0.18)')
+          .borderRadius(14)
+          .onClick(() => {
+            this.savePreviewImage();
+          })
+        Text(this.tr('关闭'))
           .fontSize(this.fs(13))
           .fontColor('#FFFFFF')
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })

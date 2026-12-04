@@ -499,6 +499,13 @@ function buildEnglish(): Map<string, string> {
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
   map.set('图片加载中…', 'Loading image…');
+  map.set(' 个文件 · 解压后 ', ' files · X MB unpacked ');
+  map.set('这个压缩包已加密，只能看到大小，无法列出内容', 'This archive is encrypted; only its size is known, contents cannot be listed');
+  map.set('读取压缩包…', 'Reading archive…');
+  map.set('加密', 'encrypted');
+  map.set('压缩 ', 'packed ');
+  map.set(' / 原大小 ', ' / original ');
+  map.set('过滤文件名…', 'Filter names…');
   map.set('运行中…', 'Running…');
   map.set('Bot 在等一个密钥', 'The Bot is waiting for a secret');
   map.set('在这里填入（不会进聊天记录）', 'Enter it here (never added to the chat)');

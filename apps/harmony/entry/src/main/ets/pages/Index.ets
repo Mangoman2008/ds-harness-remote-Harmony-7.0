@@ -25,6 +25,7 @@ import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
 import { PetAnim, PetPack } from '../services/PetPack';
 import { LinkLog } from '../services/LinkLog';
+import { ZipEntry, ZipListing, listZip, zipSizeText } from '../services/ZipArchive';
 import {
   Breakpoint, FoldState, breakpointOf, contentColumnWidth, deviceColumns, foldStateOf,
   isCompactWidth, isExpandedWidth, mascotVisible
@@ -230,6 +231,14 @@ struct Index {
   @State workspaceCreateOpen: boolean = false;
   /** 文本文件预览面板。 */
   @State filePreviewOpen: boolean = false;
+  /** ZIP 目录预览（只读列条目，不解压）。 */
+  @State zipOpen: boolean = false;
+  @State zipName: string = '';
+  @State zipEntryList: ZipEntry[] = [];
+  @State zipSummary: string = '';
+  @State zipError: string = '';
+  @State zipLoading: boolean = false;
+  @State zipFilter: string = '';
   /** 预览的是不是 PDF（走系统 PDF Kit 渲染）。 */
   @State previewIsPdf: boolean = false;
   /** PDF 全屏连续阅读（0.6.8 对齐）：预览面板铺满整屏。 */
@@ -3527,6 +3536,9 @@ struct Index {
       }
       if (this.filePreviewOpen) {
         this.FilePreviewOverlay()
+      }
+      if (this.zipOpen) {
+        this.ZipPreviewOverlay()
       }
       if (this.inSessionSearchOpen) {
         this.InSessionSearchOverlay()
@@ -9305,12 +9317,15 @@ struct Index {
         } else if (line.codeLines.length > 0) {
           Column({ space: 0 }) {
             if (line.codeLang.length > 0) {
-              Text(line.codeLang)
-                .fontSize(this.fs(10))
-                .fontColor(this.pal().text3)
-                .width('100%')
-                .padding({ left: 8, right: 8, top: 6 })
-                .textAlign(TextAlign.Start)
+              // 语言名只是标签，放右上角小字，别当正文第一行
+              Row() {
+                Blank()
+                Text(line.codeLang)
+                  .fontSize(this.fs(9))
+                  .fontColor(this.pal().text3)
+              }
+              .width('100%')
+              .padding({ right: 8, top: 5 })
             }
             Column({ space: 0 }) {
               ForEach(line.codeLines, (codeLine: string, ci: number) => {
@@ -9338,46 +9353,90 @@ struct Index {
               promptAction.showToast({ message: this.tr('已复制整段代码') });
             }).catch(() => undefined);
           }))
+        } else if (line.hr) {
+          Divider()
+            .strokeWidth(1)
+            .color(this.pal().border)
+            .width('100%')
+            .margin({ top: 3, bottom: 3 })
+        } else if (line.quote) {
+          // 引用块：左侧 3vp 竖线 + 灰字（用 border-left，高度跟着内容走）
+          Column() {
+            this.MdInline(this.fs(14), FontWeight.Normal, this.pal().text2, line.spans)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 10, top: 2, bottom: 2 })
+          .border({ width: { left: 3 }, color: this.pal().borderStrong })
         } else if (line.bullet) {
           Row({ space: 6 }) {
             Text('·')
               .fontSize(this.fs(15))
               .fontColor(this.pal().text3)
-            Text(line.text)
-              .fontSize(this.fs(15))
-              .fontColor(this.pal().text)
-              .layoutWeight(1)
-              .wordBreak(WordBreak.BREAK_ALL)
-              .textAlign(TextAlign.Start)
+            this.MdInline(this.fs(15), FontWeight.Normal, this.pal().text, line.spans)
           }
           .width('100%')
-        } else if (line.linkUrl.length > 0) {
-          Text(line.text)
-            .fontSize(this.fs(15))
-            .fontColor('#22D3EE')
-            .decoration({ type: TextDecorationType.Underline, color: '#22D3EE' })
-            .width('100%')
-            .textAlign(TextAlign.Start)
-            .onClick(() => {
-              const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-              context.openLink(line.linkUrl).catch(() => {
-                promptAction.showToast({ message: this.tr('无法打开链接') });
-              });
-            })
+          .alignItems(VerticalAlign.Top)
         } else {
-          Text(line.text)
-            .fontSize(line.heading ? 17 : 15)
-            .fontWeight(line.heading ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.pal().text)
-            .width('100%')
-            .wordBreak(WordBreak.NORMAL)
-            .textAlign(TextAlign.Start)
-            .copyOption(CopyOptions.LocalDevice)
+          this.MdInline(line.heading ? this.fs(17) : this.fs(15),
+            line.heading ? FontWeight.Bold : FontWeight.Normal, this.pal().text, line.spans)
         }
       }, (line: MdLine, index: number) => index.toString() + ':' + this.imageVersion)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  /**
+   * 行内片段渲染：一段文字里混排加粗/斜体/删除线/行内代码/链接。
+   * 用 Text + Span 保证整段能正常换行；行内代码靠 textBackgroundStyle 上底色。
+   */
+  @Builder
+  MdInline(size: number, weight: FontWeight, color: ResourceColor, spans: MdSpan[]) {
+    Text() {
+      ForEach(spans, (span: MdSpan, index: number) => {
+        Span(span.text)
+          .fontSize(span.code ? size - 1 : size)
+          .fontFamily(span.code ? 'monospace' : '')
+          .fontWeight(span.bold || span.code ? FontWeight.Medium : weight)
+          .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+          .fontColor(span.href.length > 0 ? '#22D3EE' : color)
+          .decoration({
+            type: span.strike
+              ? TextDecorationType.LineThrough
+              : (span.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
+            color: span.strike ? color : (span.href.length > 0 ? '#22D3EE' : color)
+          })
+          .textBackgroundStyle({
+            color: span.code ? this.pal().chip : '#00000000',
+            radius: span.code ? 4 : 0
+          })
+          .onClick(() => {
+            if (span.href.length > 0) {
+              this.openMdTarget(span.href);
+            }
+          })
+      }, (span: MdSpan, index: number) => 'sp' + index + ':' + span.text)
+    }
+    .fontSize(size)
+    .fontColor(color)
+    .width('100%')
+    .textAlign(TextAlign.Start)
+    .wordBreak(WordBreak.BREAK_ALL)
+    .copyOption(CopyOptions.LocalDevice)
+  }
+
+  /** 行内链接：网页交给系统浏览器，本地路径交给文件预览（图片/PDF/Office/Markdown 都能开）。 */
+  private openMdTarget(target: string): void {
+    if (target.startsWith('http://') || target.startsWith('https://')) {
+      const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      context.openLink(target).catch(() => {
+        promptAction.showToast({ message: this.tr('无法打开链接') });
+      });
+      return;
+    }
+    const path: string = target.startsWith('file://') ? target.substring(7) : target;
+    this.routeFilePreview(path, 0);
   }
 
   /** 手指按下/滑动：光斑跟到触点，并按 180ms 淡入。 */
@@ -9878,6 +9937,10 @@ struct Index {
       this.openFilePreview(path);
       return;
     }
+    if (ext === 'zip') {
+      this.openZipPreview(path);
+      return;
+    }
     if (AppRuntime.isOfficePath(path)) {
       // 探测失败不阻塞：拿不到 officeKit 就按「不支持」提示
       this.runtime.officePreviewAvailable().then((ok: boolean) => {
@@ -9919,6 +9982,154 @@ struct Index {
     }).catch((error: Error) => {
       promptAction.showToast({ message: this.tr('图片预览失败：') + error.message });
     });
+  }
+
+  /** 打开 ZIP 目录预览：整块读进来，只解析中央目录。 */
+  private openZipPreview(path: string): void {
+    this.zipOpen = true;
+    this.zipName = path.substring(path.lastIndexOf('/') + 1);
+    this.zipEntryList = [];
+    this.zipSummary = '';
+    this.zipError = '';
+    this.zipFilter = '';
+    this.zipLoading = true;
+    this.runtime.readFileBuffer(path).then((buffer: ArrayBuffer) => {
+      const bytes: Uint8Array = new Uint8Array(buffer);
+      const listing: ZipListing = listZip(bytes);
+      this.zipEntryList = listing.entries;
+      if (!listing.ok) {
+        this.zipError = listing.encrypted
+          ? this.tr('这个压缩包已加密，只能看到大小，无法列出内容')
+          : (listing.error.length > 0 ? listing.error : this.tr('这个压缩包已加密，只能看到大小，无法列出内容'));
+      } else {
+        let unpacked: number = 0;
+        for (const entry of listing.entries) {
+          unpacked += entry.size;
+        }
+        this.zipSummary = listing.entries.length + this.tr(' 个文件 · 解压后 ') + zipSizeText(unpacked);
+      }
+    }).catch((error: Object) => {
+      this.zipError = errorMessage(error);
+    }).finally(() => {
+      this.zipLoading = false;
+    });
+  }
+
+  /** ZIP 目录浮层：只读列出条目，不做解压。 */
+  @Builder
+  ZipPreviewOverlay() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text(this.zipName)
+            .fontSize(this.fs(15))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal().text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.zipSummary.length > 0) {
+            Text(this.zipSummary)
+              .fontSize(this.fs(10))
+              .fontColor(this.pal().text3)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text(this.tr('收起'))
+          .fontSize(this.fs(13))
+          .fontColor('#22D3EE')
+          .onClick(() => {
+            this.zipOpen = false;
+          })
+      }
+      .width('100%')
+
+      if (this.zipLoading) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(16).height(16).color('#22D3EE')
+          Text(this.tr('读取压缩包…')).fontSize(this.fs(12)).fontColor(this.pal().text2)
+        }
+      } else if (this.zipError.length > 0) {
+        Text(this.zipError)
+          .fontSize(this.fs(12))
+          .fontColor('#F5A623')
+          .width('100%')
+      } else {
+        TextInput({ text: this.zipFilter, placeholder: this.tr('过滤文件名…') })
+          .height(36)
+          .width('100%')
+          .fontSize(this.fs(12))
+          .backgroundColor(this.pal().inputBg)
+          .fontColor(this.pal().text)
+          .placeholderColor(this.pal().text3)
+          .borderRadius(10)
+          .border({ width: 1, color: this.pal().border })
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string) => {
+            this.zipFilter = value;
+          })
+        List({ space: 6 }) {
+          ForEach(this.zipFilteredEntries(), (entry: ZipEntry) => {
+            ListItem() {
+              Row({ space: 8 }) {
+                Text(entry.isDirectory ? 'E' : 'F')
+                  .fontSize(this.fs(9))
+                  .fontColor(entry.isDirectory ? '#F5B93F' : '#22D3EE')
+                  .width(18)
+                  .height(18)
+                  .textAlign(TextAlign.Center)
+                  .backgroundColor('rgba(34,211,238,0.10)')
+                  .borderRadius(4)
+                Text(entry.name)
+                  .fontSize(this.fs(12))
+                  .fontColor(this.pal().text)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (entry.encrypted) {
+                  Text(this.tr('加密'))
+                    .fontSize(this.fs(9))
+                    .fontColor('#F5A623')
+                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                    .backgroundColor('rgba(245,166,35,0.14)')
+                    .borderRadius(4)
+                }
+                if (!entry.isDirectory) {
+                  Text(this.tr('压缩 ') + zipSizeText(entry.packedSize)
+                    + this.tr(' / 原大小 ') + zipSizeText(entry.size))
+                    .fontSize(this.fs(9))
+                    .fontColor(this.pal().text3)
+                }
+              }
+              .width('100%')
+              .padding({ top: 4, bottom: 4 })
+            }
+          }, (entry: ZipEntry) => entry.name + ':' + entry.size)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Auto)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, top: 14, bottom: 18 })
+    .backgroundColor(this.pal().bg)
+  }
+
+  /** 按过滤词筛条目（大小写不敏感）。 */
+  private zipFilteredEntries(): ZipEntry[] {
+    const keyword: string = this.zipFilter.trim().toLowerCase();
+    if (keyword.length === 0) {
+      return this.zipEntryList;
+    }
+    const out: ZipEntry[] = [];
+    for (const entry of this.zipEntryList) {
+      if (entry.name.toLowerCase().indexOf(keyword) >= 0) {
+        out.push(entry);
+      }
+    }
+    return out;
   }
 
   private openFilePreview(path: string): void {
@@ -14700,8 +14911,24 @@ class TerminalBridge {
   }
 }
 
+/** 行内片段：一段文字 + 可叠加的样式；href 非空表示是链接。 */
+class MdSpan {
+  text: string = '';
+  bold: boolean = false;
+  italic: boolean = false;
+  strike: boolean = false;
+  code: boolean = false;
+  href: string = '';
+}
+
 class MdLine {
   text: string = '';
+  /** 行内样式片段（解析出来就一定有，渲染以它为准）。 */
+  spans: MdSpan[] = [];
+  /** 引用块（行首 >）。 */
+  quote: boolean = false;
+  /** 分隔线（--- / *** / ___）。 */
+  hr: boolean = false;
   code: boolean = false;
   heading: boolean = false;
   bullet: boolean = false;
@@ -14731,6 +14958,101 @@ class MdSegment {
 const PREVIEW_PAN_REFERENCE_SCALE: number = 1.5;
 /** 放大后拖动速度的上限倍数，避免高倍时过于灵敏。 */
 const PREVIEW_PAN_MAX_GAIN: number = 4;
+
+/**
+ * 把一行文本切成「普通 / 加粗 / 斜体 / 删除线 / 行内代码 / 链接」片段。
+ *
+ * 规则刻意保守：不递归、不嵌套，按最左匹配找闭合符；找不到闭合就整段退化为普通文本，
+ * 保证任何输入都不会丢字符（之前直接删掉 `**`、`` ` `` 会啃掉正文里的字面量）。
+ */
+function parseInlineSpans(text: string): MdSpan[] {
+  const out: MdSpan[] = [];
+  let plain: string = '';
+  let cursor: number = 0;
+  const flush = (): void => {
+    if (plain.length > 0) {
+      const span: MdSpan = new MdSpan();
+      span.text = plain;
+      out.push(span);
+      plain = '';
+    }
+  };
+  while (cursor < text.length) {
+    const ch: string = text.charAt(cursor);
+    // 行内代码：`...`
+    if (ch === '`') {
+      const end: number = text.indexOf('`', cursor + 1);
+      if (end > cursor + 1) {
+        flush();
+        const span: MdSpan = new MdSpan();
+        span.text = text.substring(cursor + 1, end);
+        span.code = true;
+        out.push(span);
+        cursor = end + 1;
+        continue;
+      }
+    }
+    // 链接：[文字](目标)
+    if (ch === '[') {
+      const labelEnd: number = text.indexOf('](', cursor + 1);
+      if (labelEnd > cursor + 1) {
+        const urlEnd: number = text.indexOf(')', labelEnd + 2);
+        if (urlEnd > labelEnd + 2) {
+          flush();
+          const span: MdSpan = new MdSpan();
+          span.text = text.substring(cursor + 1, labelEnd);
+          span.href = text.substring(labelEnd + 2, urlEnd).trim();
+          out.push(span);
+          cursor = urlEnd + 1;
+          continue;
+        }
+      }
+    }
+    // 删除线：~~...~~
+    if (ch === '~' && text.charAt(cursor + 1) === '~') {
+      const end: number = text.indexOf('~~', cursor + 2);
+      if (end > cursor + 2) {
+        flush();
+        const span: MdSpan = new MdSpan();
+        span.text = text.substring(cursor + 2, end);
+        span.strike = true;
+        out.push(span);
+        cursor = end + 2;
+        continue;
+      }
+    }
+    // 加粗：**...**
+    if (ch === '*' && text.charAt(cursor + 1) === '*') {
+      const end: number = text.indexOf('**', cursor + 2);
+      if (end > cursor + 2) {
+        flush();
+        const span: MdSpan = new MdSpan();
+        span.text = text.substring(cursor + 2, end);
+        span.bold = true;
+        out.push(span);
+        cursor = end + 2;
+        continue;
+      }
+    }
+    // 斜体：*...*（不跟 ** 抢）
+    if (ch === '*') {
+      const end: number = text.indexOf('*', cursor + 1);
+      if (end > cursor + 1) {
+        flush();
+        const span: MdSpan = new MdSpan();
+        span.text = text.substring(cursor + 1, end);
+        span.italic = true;
+        out.push(span);
+        cursor = end + 1;
+        continue;
+      }
+    }
+    plain += ch;
+    cursor += 1;
+  }
+  flush();
+  return out;
+}
 
 /** 把行内代码的占位符还原回原文（这些片段已排除在图片解析之外）。 */
 function restoreCodeSpans(text: string, spans: string[]): string {
@@ -14862,8 +15184,23 @@ function markdownLines(source: string): MdLine[] {
         continue;
       }
     }
+    // 分隔线：整行只有 --- / *** / ___（三个以上）
+    if (!inCode && /^[-*_]{3,}$/.test(line.trim())) {
+      const rule: MdLine = new MdLine();
+      rule.hr = true;
+      out.push(rule);
+      continue;
+    }
     const entry: MdLine = new MdLine();
     let body: string = line.trim();
+    // 引用块：行首一个或多个 >
+    while (body.startsWith('>')) {
+      entry.quote = true;
+      body = body.substring(1).trim();
+    }
+    if (body.length === 0) {
+      continue;
+    }
     if (body.startsWith('### ')) {
       entry.heading = true;
       body = body.substring(4);
@@ -14880,12 +15217,12 @@ function markdownLines(source: string): MdLine[] {
     // 行内代码里的字面量不是 Markdown：先摘出来，否则 `![](/x.png)` 会被当成图片去主机取文件。
     const codeSpans: string[] = [];
     body = body.replace(/`([^`]*)`/g, (match: string, inner: string) => {
-      codeSpans.push(inner);
+      // 存整段（含反引号）：还原后还要交给 parseInlineSpans 认成行内代码
+      codeSpans.push(match);
       return '\u0001' + String(codeSpans.length - 1) + '\u0001';
     });
-    body = body.split('`').join('');
-    body = body.split('**').join('');
-    body = body.split('__').join('');
+    // 注意：这里不再粗暴删掉 `**` / `` ` ``，否则会啃掉正文里的字面量；
+    // 行内样式交给 parseInlineSpans 按片段处理。
     // 图片单独出行：文字段沿用当前标记（标题/列表），图片段单独成行
     const segments: MdSegment[] = splitMdImages(body);
     if (segments.length === 0) {
@@ -14902,16 +15239,10 @@ function markdownLines(source: string): MdLine[] {
       const textLine: MdLine = new MdLine();
       textLine.heading = entry.heading;
       textLine.bullet = entry.bullet;
-      // 整行 [文字](url) → 可点击；行内链接降级成「文字（url）」，避免裸露 markdown
-      const wholeLink: RegExpMatchArray | null = segment.text.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
-      if (wholeLink !== null) {
-        textLine.linkUrl = wholeLink[2];
-        textLine.text = wholeLink[1];
-      } else {
-        textLine.text = segment.text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g,
-          (match: string, label: string, url: string) => `${label}（${url}）`);
-      }
-      textLine.text = restoreCodeSpans(textLine.text, codeSpans);
+      textLine.quote = entry.quote;
+      const restored: string = restoreCodeSpans(segment.text, codeSpans);
+      textLine.text = restored;
+      textLine.spans = parseInlineSpans(restored);
       if (textLine.text.length > 0) {
         out.push(textLine);
       }

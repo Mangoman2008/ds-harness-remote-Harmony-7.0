@@ -11057,15 +11057,22 @@ struct Index {
                 // 正在思考、还没出正文：黑客帝国式「字符雨」——字符随机跳动，
                 // 中间偶尔露出真实思考里的词，比机械横滚更像在运算。
                 Column({ space: 1 }) {
-                  ForEach(this.thinkingRain, (rainLine: string, rainIndex: number) => {
-                    Text(rainLine)
-                      .fontSize(this.fs(11))
-                      .fontColor(rainIndex === 0 ? '#22D3EE' : 'rgba(34,211,238,0.55)')
-                      .fontFamily('monospace')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Clip })
-                      .width('100%')
-                  }, (rainLine: string, rainIndex: number) => 'rain:' + rainIndex)
+                  // 直接读数组元素，不用 ForEach：ForEach 按 key 复用，
+                  // key 固定为 rain:0/1 时内容变化不会重绘（这就是之前“文字不动”的真因）
+                  Text(this.thinkingRain.length > 0 ? this.thinkingRain[0] : '')
+                    .fontSize(this.fs(11))
+                    .fontColor('#22D3EE')
+                    .fontFamily('monospace')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Clip })
+                    .width('100%')
+                  Text(this.thinkingRain.length > 1 ? this.thinkingRain[1] : '')
+                    .fontSize(this.fs(11))
+                    .fontColor('rgba(34,211,238,0.55)')
+                    .fontFamily('monospace')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Clip })
+                    .width('100%')
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Start)

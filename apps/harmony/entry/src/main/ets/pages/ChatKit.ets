@@ -196,6 +196,8 @@ export struct KitButton {
   @Prop dangerFg: string = '';
   @Prop dangerBg: string = '';
   @Prop arrow: boolean = true;
+  /** 只给图标单独上色（留空则跟 fg 一致）：主 Bot 的图标要蓝、标题保持常规色。 */
+  @Prop iconFg: string = '';
   onTap: () => void = () => {};
 
   build() {
@@ -203,7 +205,8 @@ export struct KitButton {
       Image(this.icon)
         .width(20)
         .height(20)
-        .fillColor(this.tone === 'danger' ? this.dangerFg : this.fg)
+        .fillColor(this.tone === 'danger' ? this.dangerFg
+          : (this.iconFg.length > 0 ? this.iconFg : this.fg))
       Text(this.label)
         .fontSize(14)
         .fontColor(this.tone === 'danger' ? this.dangerFg : this.fg)

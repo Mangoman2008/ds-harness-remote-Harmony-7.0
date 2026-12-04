@@ -7922,8 +7922,9 @@ struct Index {
               KitButton({
                 label: bot.title.length > 0 ? bot.title : bot.id,
                 icon: $r('app.media.ic_prompt'),
-                // 主 Bot 的图标和标题用品牌蓝，和 DS-Bot 目录里的蓝键帽对应上
-                fg: this.botIsMain(bot.id) ? '#4D6BFE' : this.pal().text,
+                // 只把「前面的符号」染成品牌蓝，标题保持常规颜色（别一起变蓝）
+                fg: this.pal().text,
+                iconFg: this.botIsMain(bot.id) ? '#4D6BFE' : '',
                 bg: this.pal().card, stroke: this.pal().border,
                 dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft,
                 onTap: () => {

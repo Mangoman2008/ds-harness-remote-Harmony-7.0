@@ -523,6 +523,7 @@ function buildEnglish(): Map<string, string> {
   map.set('提问', 'Ask');
   map.set('DS-Bot 设置', 'DS-Bot settings');
   map.set('模型供应商', 'Model providers');
+  map.set('这些图会跟下一条消息一起发', 'These images go out with your next message');
   map.set('断开', 'Disconnect');
   map.set('未知', 'Unknown');
   map.set('读取中…（或主机没有连接器）', 'Loading… (or the host has no connectors)');

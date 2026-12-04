@@ -525,6 +525,8 @@ struct Index {
   private collabForBot: boolean = false;
   /** DS-Bot 会话页的输入框内容与滚动器。 */
   @State botInput: string = '';
+  /** Bot 会话里待发送的图片：先挂在输入框上方，跟文字一起发（和主会话一致）。 */
+  @State botPendingImages: PickedImage[] = [];
   @State botSettingsOpen: boolean = false;
   /** 密钥卡片里正在输入的值（按请求 id，不落盘）。 */
   @State botSecretDraft: Record<string, string> = {};
@@ -7059,7 +7061,8 @@ struct Index {
 
 
       // 轮次导航：↑ 上一轮 / ↓ 下一轮 + 当前位置与上一轮用量（对齐 dsh-Go 的轮次导航）
-      if (this.runtime.userTurnIndexes().length > 1) {
+      // 键盘弹起时整块隐藏：它会被输入坞压住，只露出一条白边和小箭头（真机上很难看）
+      if (this.runtime.userTurnIndexes().length > 1 && !this.keyboardVisible) {
         Row({ space: 6 }) {
           Text('↑')
             .fontSize(13)
@@ -7089,7 +7092,7 @@ struct Index {
         .border({ width: 1, color: this.pal().border })
         .margin({ bottom: 4 })
       }
-      if (!this.stickToBottom) {
+      if (!this.stickToBottom && !this.keyboardVisible) {
         Row() {
           Text('↓ ' + this.tr('回到最新'))
             .fontSize(12)
@@ -13092,6 +13095,37 @@ struct Index {
       .border({ width: 1, color: 'rgba(245,166,35,0.45)' })
     }, (row: BotSecretRow) => 'ssec:' + row.id)
 
+    // 待发送图片：先挂在输入框上方，跟文字一起发（和主会话一致）
+    if (this.botPendingImages.length > 0) {
+      Row({ space: 8 }) {
+        ForEach(this.botPendingImages, (pending: PickedImage, index: number) => {
+          Stack({ alignContent: Alignment.TopEnd }) {
+            Image('data:' + pending.mediaType + ';base64,' + pending.base64)
+              .width(56)
+              .height(56)
+              .borderRadius(8)
+              .objectFit(ImageFit.Cover)
+            Text('✕')
+              .fontSize(this.fs(9))
+              .fontColor('#FFFFFF')
+              .width(16)
+              .height(16)
+              .textAlign(TextAlign.Center)
+              .backgroundColor('rgba(0,0,0,0.55)')
+              .borderRadius(8)
+              .onClick(() => {
+                this.botPendingImages = this.botPendingImages.filter(
+                  (one: PickedImage, at: number) => at !== index);
+              })
+          }
+        }, (pending: PickedImage, index: number) => 'bpi:' + index + ':' + pending.bytes)
+        Text(this.tr('这些图会跟下一条消息一起发'))
+          .fontSize(this.fs(10))
+          .fontColor(this.pal().text3)
+          .layoutWeight(1)
+      }
+      .width('100%')
+    }
     // 输入坞与主会话同一套（圆角输入框 + 圆形发送键），Bot 侧只换发送目标
     ChatDock({
       value: this.botInput,
@@ -13240,14 +13274,8 @@ struct Index {
       if (picked.length === 0) {
         return;
       }
-      this.markSendJustNow();
-      // 用户主动发消息 = 想看自己的消息：恢复贴底（和主会话发送时的处理一致）
-      this.botStickToBottom = true;
-      this.runtime.sendBotMessage('', picked).then(() => {
-        this.scheduleBotScrollToEnd();
-      }).catch((error: Error) => {
-        promptAction.showToast({ message: this.tr('发送失败：') + error.message });
-      });
+      // 和主会话一致：先挂到输入框上方，等用户点发送再一起发出去
+      this.botPendingImages = this.botPendingImages.concat(picked);
     }).catch((error: Error) => {
       // 以前这儿吞掉异常，手机上一按「从相册选」就静默失败
       promptAction.showToast({ message: this.tr('打不开相册：') + error.message });
@@ -13842,7 +13870,8 @@ struct Index {
 
   private sendBotInput(): void {
     const text: string = this.botInput.trim();
-    if (text.length === 0) {
+    const images: PickedImage[] = this.botPendingImages;
+    if (text.length === 0 && images.length === 0) {
       // 连点两次发送：第一次已经把输入框清空、还在等主机回，第二次会落到这里。
       // 不给提示的话用户看到的就是「点了没反应」，所以这里也要说一声。
       // 这行日志是「连点被拦」的唯一硬证据：toast 只有 2 秒且不一定进截图。
@@ -13858,10 +13887,11 @@ struct Index {
       return;
     }
     this.botInput = '';
+    this.botPendingImages = [];
     this.markSendJustNow();
     // 主动发消息恢复贴底，再走统一判定（不再直接 scrollEdge 绕过 botStickToBottom）
     this.botStickToBottom = true;
-    this.runtime.sendBotMessage(text, []).then(() => {
+    this.runtime.sendBotMessage(text, images).then(() => {
       this.scheduleBotScrollToEnd();
     }).catch((error: Error) => {
       promptAction.showToast({ message: this.tr('发送失败：') + error.message });

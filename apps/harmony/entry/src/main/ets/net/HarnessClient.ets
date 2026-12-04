@@ -50,12 +50,14 @@ export class DirectoryEntry {
 /**
  * 会话的智能体团队投影（`agentTeam`）。
  *
- * 上游 0.6.9 的开关状态就取投影里的 `enabled`：Host 在投影里给出布尔值才认为
- * 支持切换；缺这个字段的旧 Host 只能按「不支持」处理，不伪造开关。
+ * Host 注册了团队子系统才会有这个投影；有投影就认为支持 `agentTeams/setEnabled`。
+ * 开关状态取投影里的 `enabled`（上游 0.6.9 的 UI 也是这个字段；Host 不推时按关闭处理）。
  */
 export class HostAgentTeamState {
-  /** Host 是否支持切换（投影里有 boolean enabled）。 */
+  /** Host 是否支持切换（存在 agentTeam 投影）。 */
   supported: boolean = false;
+  /** 投影里是否带了布尔 enabled（Host 不推时只能保留客户端上一次的值）。 */
+  hasEnabled: boolean = false;
   enabled: boolean = false;
   /** 团队名册条数（没有团队时为 0）。 */
   members: number = 0;
@@ -462,9 +464,9 @@ export class HarnessAlphaClient {
   /**
    * 读会话的智能体团队投影（`agentTeam`），探测 Host 是否支持协作开关。
    *
-   * 与上游 0.6.9 对齐：开关状态就是投影里的 `enabled`。老 Host（例如 dsh 0.2.2-rc.1）
-   * 的团队投影没有 `enabled`，`agentTeams/setEnabled` 也不可用，此时按「不支持」处理，
-   * 不伪造开关。投影读取失败会照常抛给调用方，由界面决定怎么提示。
+   * Host 注册了 Team 子系统才会发布 `agentTeam` 投影；没有投影（例如本机 dsh
+   * 0.2.2-rc.1 的 web profile 没装 agent-team）就按「主机不支持」处理，不伪造开关。
+   * 投影读取失败会照常抛给调用方，由界面决定怎么提示。
    */
   async agentTeamState(sessionId: string): Promise<HostAgentTeamState> {
     if (sessionId.length === 0) {
@@ -1777,11 +1779,10 @@ export function parseAgentTeamState(value: Record<string, Object>): HostAgentTea
   if (team === undefined) {
     return state;
   }
-  const enabledRaw: Object | undefined = team['enabled'];
-  if (typeof enabledRaw === 'boolean') {
-    state.supported = true;
-    state.enabled = enabledRaw;
-  }
+  // 有投影 = Host 跑着 Team 子系统，可以给开关；enabled 缺省（Host 尚未推送）按关闭显示。
+  state.supported = true;
+  state.hasEnabled = typeof team['enabled'] === 'boolean';
+  state.enabled = team['enabled'] === true;
   const members: Object[] | undefined = asArray(team['members']);
   state.members = members !== undefined ? members.length : 0;
   const tasks: Object[] | undefined = asArray(team['tasks']);

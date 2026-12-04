@@ -4,8 +4,8 @@ import { util } from '@kit.ArkTS';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { SecureStore, StoredServerConfig, SavedProfile } from './SecureStore';
-import { RemoteServerApi, RemoteApiError, AccountMembership, normalizeServerUrl, websocketUrl, QrLoginSession, QrLoginPoll,
-  OAuthProvider, HostPresence, initClientVersion, clientVersion } from '../net/ServerApi';
+import { RemoteServerApi, RemoteApiError, AccountMembership, normalizeServerUrl, proGateway, websocketUrl, QrLoginSession,
+  QrLoginPoll, OAuthProvider, HostPresence, HostGatewayRoute, initClientVersion, clientVersion } from '../net/ServerApi';
 import { CloseVerdict, RelayConnectionInfo, RelayTransport, RelayTransportOptions } from '../net/RelayTransport';
 import { SecureTransport } from '../net/SecureTransport';
 import { RemoteClientCore, RemoteClientError } from '../net/RemoteClientCore';
@@ -269,12 +269,37 @@ export class AppRuntime {
   private static readonly LINK_STALE_MS: number = 45000;
   /** 一次连接（含握手、能力探测、订阅）的总预算：卡住就判超时，别让界面永远停在「正在连接」。 */
   private static readonly CONNECT_DEADLINE_MS: number = 12000;
+  /**
+   * 「换网关重试一次」前的短暂等待：给上一条 socket 一点时间收尾，
+   * 也避免在 catch 里同步递归调用 connectDevice（会重入看门狗与 teardown）。
+   */
+  private static readonly GATEWAY_RETRY_DELAY_MS: number = 300;
+  /**
+   * 查线路的预算：只是建连前的一次小 JSON 查询，绝不能把 12 秒连接预算吃光。
+   * 慢过这个数就按标准地址先连，并把这次算作「查询失败」以便失败时再查。
+   */
+  private static readonly GATEWAY_DISCOVERY_BUDGET_MS: number = 4000;
   private refreshTimer: number = -1;
   /** In-flight credential renewal. The Server rotates the refresh token on every call and
    *  invalidates every token of this device when a spent one is presented again, so two
    *  concurrent refreshes would log the user out for good. */
   private authPromise: Promise<RemoteServerApi> | undefined = undefined;
   private connectCancelled: boolean = false;
+  /**
+   * 「已为哪台主机做过换网关重试」的一次性闸门。
+   *
+   * 路由失效 → 清缓存 → 立刻换址重试**一次**；重试后再失败就走普通失败/退避路径，
+   * 不能在 catch 里自己递归（否则服务端持续回 1013 时会变成热循环）。
+   * 连上以后清空，下次断线还能再享受一次即时换址。
+   */
+  private gatewayRetryDeviceId: string = '';
+  /**
+   * 下一次连这台主机时直接用标准地址（一次性）。
+   *
+   * 「缓存命中优先用缓存；失败则回退到标准地址」——缓存里记的是 pro 线路而它连不上时，
+   * 重试这一枪不该再去问 Server 要同一个答案，而是直接落到标准地址上。
+   */
+  private gatewayFallbackDeviceId: string = '';
   /** QR login state: the scanned URL plus the poll timer that watches it. */
   qrUrl: string = '';
   /** Login providers offered by the Server; empty until loaded. */
@@ -2300,6 +2325,17 @@ export class AppRuntime {
     this.errorMsg = '';
     this.notify();
     this.armConnectDeadline(deviceId);
+    // 网关（分线路由）相关状态：整段连接只在这一次调用里用，失败路径也要能读到。
+    let routeKey: string = '';
+    let serverBase: string = '';
+    let gatewayOrigin: string = '';
+    let cachedGateway: string = '';
+    let usedCachedGateway: boolean = false;
+    let discoveryFailed: boolean = false;
+    let routeRelay: RelayTransport | undefined = undefined;
+    let staleRoute: boolean = false;
+    let gatewayRetry: boolean = false;
+    let gatewayRetryToStandard: boolean = false;
     try {
       const config: StoredServerConfig | undefined = this.config;
       const identity: DeviceIdentity | undefined = this.identity;
@@ -2307,6 +2343,7 @@ export class AppRuntime {
       if (config === undefined || identity === undefined || credentials === undefined) {
         throw new Error('尚未登录');
       }
+      serverBase = config.baseUrl;
       // 建连前先把 accessToken 弄新鲜：中继握手只用这个 token，
       // 过期了服务器会回 4002 invalid access token。
       // 恢复场景跳过了设备查询（省一次往返），也就顺带跳过了那次刷新，所以这里必须补上。
@@ -2317,6 +2354,31 @@ export class AppRuntime {
         } catch (error) {
           logWarn('refresh before connect failed');
         }
+      }
+      // 先定线路，再建中继：控制 WebSocket 与连接专属 TURN 都必须走这条线路。
+      // 缓存命中优先用缓存（省一次 HTTP 往返）；否则向 Server 查这台 Host 的网关。
+      routeKey = this.routeKeyFor(config, identity.deviceId, deviceId);
+      // 上一次失败时缓存指向的线路已经作废：这一次直接回退到标准地址（只消费一次）。
+      const fallbackToStandard: boolean = this.gatewayFallbackDeviceId === deviceId;
+      if (fallbackToStandard) {
+        this.gatewayFallbackDeviceId = '';
+      }
+      cachedGateway = this.store.loadHostGateway(routeKey);
+      usedCachedGateway = cachedGateway === config.baseUrl || cachedGateway === proGateway(config.baseUrl);
+      if (fallbackToStandard) {
+        gatewayOrigin = config.baseUrl;
+        usedCachedGateway = false;
+        LinkLog.write('gateway', '回退到标准地址 ' + config.baseUrl + '（host=' + deviceId + '）');
+      } else if (usedCachedGateway) {
+        gatewayOrigin = cachedGateway;
+        LinkLog.write('gateway', '用缓存线路 ' + gatewayOrigin + '（host=' + deviceId + '）');
+      } else {
+        const route: HostGatewayRoute = await this.resolveHostGateway(deviceId, config.baseUrl);
+        gatewayOrigin = route.origin;
+        discoveryFailed = route.failed;
+      }
+      if (this.config !== config || this.connectCancelled) {
+        throw new Error('Connection cancelled');
       }
       // 先把中继/控制通道的建连预热起来，和下面的 REST 查询并行跑：
       // 二者互不依赖（RelayTransport 只需要 deviceId，身份公钥是给 Noise 用的）。
@@ -2330,9 +2392,10 @@ export class AppRuntime {
       relayOptions.rtc = this.rtcBridge;
       // WebRTC 要 TURN/STUN 配置时现取：接口要求 active connection，正好在 connect.accepted 之后
       relayOptions.fetchIceServers = (connectionId: string): Promise<string> => {
-        return this.ensureApi().then((api: RemoteServerApi) => api.iceServersJson(connectionId));
+        return this.ensureApi().then((api: RemoteServerApi) => api.iceServersJson(connectionId, gatewayOrigin));
       };
-      let relay: RelayTransport = new RelayTransport(websocketUrl(config.baseUrl), relayOptions);
+      let relay: RelayTransport = new RelayTransport(websocketUrl(gatewayOrigin), relayOptions);
+      routeRelay = relay;
       this.pendingRelay = relay;
       const tokenFresh: boolean = credentials.accessTokenExpiresAt - Date.now() > 120000;
       this.setConnectStage('读取主机信息…');
@@ -2372,13 +2435,19 @@ export class AppRuntime {
       const current: TokenPair | undefined = this.credentials;
       const warmed: boolean = await relayWarm;
       const rotated: boolean = current !== undefined && current.accessToken !== credentials.accessToken;
+      // 预热期间服务器就可能已经喊「重新选路」（1013）：别拿这条 socket 去握手，
+      // 直接按 staleRoute 走换址重试。
+      if (relay.closeVerdict !== undefined && relay.closeVerdict.rediscoverGateway) {
+        throw new Error(relay.closeVerdict.message);
+      }
       if (!warmed || rotated) {
         // 预热失败，或凭证在 REST 期间轮换过（旧 token 的 socket 不能拿去握手）就重建一条
         if (warmed) {
           relay.close();
         }
         relayOptions.accessToken = current !== undefined ? current.accessToken : credentials.accessToken;
-        relay = new RelayTransport(websocketUrl(config.baseUrl), relayOptions);
+        relay = new RelayTransport(websocketUrl(gatewayOrigin), relayOptions);
+        routeRelay = relay;
         this.pendingRelay = relay;
       }
       const secure: SecureTransport = new SecureTransport(relay, identity, host, pinnedHostKey);
@@ -2390,17 +2459,35 @@ export class AppRuntime {
       const core: RemoteClientCore = new RemoteClientCore(secure, 45000);
       this.core = core;
       this.unsubscribeClose = core.onClose((error: Error | undefined) => {
+        if (this.core !== core) {
+          return;
+        }
+        // 连上以后服务器才喊「重新选路」：这条线路的缓存已经作废，
+        // 清掉它，重连时自然会重新查询（否则会一直拿旧地址去连）。
+        if (relay.closeVerdict !== undefined && relay.closeVerdict.rediscoverGateway) {
+          this.clearHostGatewayCache(routeKey, '服务器要求重新选路（1013 rediscover gateway）');
+        }
         this.handleDisconnect();
       });
       this.setConnectStage('建立加密通道（Noise IK 握手）…');
       const tRelay: number = Date.now();
       await core.connect();
+      if (relay.closeVerdict !== undefined && relay.closeVerdict.rediscoverGateway) {
+        throw new Error(relay.closeVerdict.message);
+      }
+      // 走通了才缓存：这条线路属于「本机 + 本账号 + 这台主机」。
+      if (cachedGateway !== gatewayOrigin) {
+        this.store.saveHostGateway(routeKey, gatewayOrigin).catch(() => undefined);
+        LinkLog.write('gateway', '已缓存线路 ' + gatewayOrigin + '（host=' + deviceId + '）');
+      }
+      this.gatewayRetryDeviceId = '';
+      this.gatewayFallbackDeviceId = '';
       const tSecure: number = Date.now();
       if (this.connectCancelled) {
         return;
       }
       // ICE 体检只用于诊断，绝不能挡在连接主链路上（慢链路下单次 HTTP 可能几十秒）
-      this.probeIceConfig(relay).catch(() => undefined);
+      this.probeIceConfig(relay, gatewayOrigin).catch(() => undefined);
       this.setConnectStage('读取主机能力…');
       const gateway: RemoteGateway = new RemoteGateway(core);
       this.activeGateway = gateway;
@@ -2513,6 +2600,8 @@ export class AppRuntime {
       }, 4000);
       return;
     } catch (error) {
+      const rediscover: boolean = routeRelay !== undefined && routeRelay.closeVerdict !== undefined
+        && routeRelay.closeVerdict.rediscoverGateway;
       logError('connect failed');
       LinkLog.write('conn', '连接失败 device');
       // 「主机不在线」= 服务器已经回来了、只是主机插件还没重新注册：这不是连接失败，
@@ -2520,6 +2609,30 @@ export class AppRuntime {
       const failureText: string = errorMessage(error);
       const hostOffline: boolean = failureText.toLowerCase().indexOf('host is offline') >= 0
         || failureText.indexOf('设备不在线') >= 0;
+      // 线路作废的信号：
+      // 1) 服务器明确喊 1013 `rediscover gateway`；
+      // 2) 缓存命中的地址连不上（传输层直接失败或主机不在线）——缓存指向的那条线已经不承载这台主机；
+      // 3) 刚才查线路就失败了，只按标准地址试了一次（主机不在线时值得再查一遍）。
+      const routeBroken: boolean = hostOffline || isRouteFailure(error);
+      // 缓存里记的是「非标准地址」（pro 线路）而它连不上 → 重试直接回退标准地址，
+      // 不再去问 Server 要同一个答案；缓存里记的就是标准地址时，重试才需要重新查询。
+      const cachedForeignFailed: boolean = usedCachedGateway && routeBroken && cachedGateway !== serverBase;
+      staleRoute = rediscover || (usedCachedGateway && routeBroken) || (discoveryFailed && hostOffline);
+      if (staleRoute) {
+        this.clearHostGatewayCache(routeKey, rediscover ? '服务器要求重新选路'
+          : (usedCachedGateway ? '缓存线路连不上（' + (hostOffline ? '主机不在线' : '传输失败') + '）'
+            : '线路查询失败且标准地址连不上（主机不在线）'));
+      }
+      if (cachedForeignFailed && !rediscover) {
+        this.gatewayFallbackDeviceId = deviceId;
+        gatewayRetryToStandard = true;
+      }
+      // 换址重试只做一次：闸门按主机记，重试仍失败就落回普通失败/退避路径，不会热循环。
+      gatewayRetry = staleRoute && !this.connectCancelled && deviceId === this.lastDeviceId
+        && this.gatewayRetryDeviceId !== deviceId;
+      if (gatewayRetry) {
+        this.gatewayRetryDeviceId = deviceId;
+      }
       if (hostOffline && !this.connectCancelled) {
         if (this.offlineWaitSince === 0) {
           this.offlineWaitSince = Date.now();
@@ -2532,8 +2645,8 @@ export class AppRuntime {
         }
       }
       const autoRetry: boolean = !this.connectCancelled && deviceId === this.lastDeviceId
-        && (this.reconnectAttempt > 0 || this.autoRecovering);
-      if (!this.connectCancelled && !autoRetry) {
+        && !gatewayRetry && (this.reconnectAttempt > 0 || this.autoRecovering);
+      if (!this.connectCancelled && !autoRetry && !gatewayRetry) {
         this.errorMsg = errorMessage(error);
         this.setRetry('重新连接', () => {
           this.connectDevice(deviceId);
@@ -2570,6 +2683,12 @@ export class AppRuntime {
     } finally {
       this.clearConnectDeadline();
     }
+    if (gatewayRetry) {
+      // 缓存已清掉：下一次 connectDevice 要么直接回退标准地址，要么重新向 Server 查询线路。
+      LinkLog.write('gateway', '换址重试一次（'
+        + (gatewayRetryToStandard ? '回退标准地址' : '重新查询线路') + '，host=' + deviceId + '）');
+      this.scheduleReconnect(deviceId, AppRuntime.GATEWAY_RETRY_DELAY_MS);
+    }
     this.notify();
   }
 
@@ -2601,6 +2720,64 @@ export class AppRuntime {
     if (this.connectDeadlineTimer !== -1) {
       clearTimeout(this.connectDeadlineTimer);
       this.connectDeadlineTimer = -1;
+    }
+  }
+
+  /**
+   * 网关缓存的 scope：Server + 账号 + 本机设备 + 目标主机。
+   *
+   * 换服务器/换账号后再连同一台主机（deviceId 不同账号间也可能撞上）不该复用旧缓存，
+   * 所以这四件事都算进键里；SecureStore 再把整串哈希成 preferences 的键名。
+   */
+  private routeKeyFor(config: StoredServerConfig, clientDeviceId: string, hostDeviceId: string): string {
+    return JSON.stringify([config.baseUrl, config.email, clientDeviceId, hostDeviceId]);
+  }
+
+  /**
+   * 向 Server 查询这台主机该走哪个网关（上游 0.6.9 的分线路由，`/api/v1/routing/hosts/{hostId}`）。
+   *
+   * 三条硬规矩：
+   * - 端点不存在（老 Server 回 404）= 静默按标准地址连，用户不该看到任何提示；
+   * - 查询失败（网络/鉴权/响应不合法）也先按标准地址连，但记 `failed`，连不上时再查一次；
+   * - 无论成功失败都要落一行 `[gateway]` 到 LinkLog，排障时能看出「为什么走了这条线」。
+   */
+  private async resolveHostGateway(deviceId: string, baseUrl: string): Promise<HostGatewayRoute> {
+    const route: HostGatewayRoute = new HostGatewayRoute();
+    route.origin = baseUrl;
+    try {
+      const api: RemoteServerApi = await this.ensureApi();
+      const resolved: HostGatewayRoute = await api.discoverHostGateway(deviceId,
+        AppRuntime.GATEWAY_DISCOVERY_BUDGET_MS);
+      if (resolved.endpointMissing) {
+        route.endpointMissing = true;
+        LinkLog.write('gateway', '服务端没有路由发现端点（404），按标准地址连接 ' + baseUrl);
+        return route;
+      }
+      route.lane = resolved.lane;
+      route.origin = resolved.origin;
+      LinkLog.write('gateway', '服务端线路 ' + (resolved.lane.length > 0 ? resolved.lane : '?')
+        + ' → ' + resolved.origin + '（host=' + deviceId + '）');
+      return route;
+    } catch (error) {
+      const reason: string = errorMessage(error);
+      route.failed = true;
+      route.origin = baseUrl;
+      LinkLog.write('gateway', '线路查询失败（' + reason + '），先按标准地址连接 ' + baseUrl);
+      logWarn('gateway discovery failed');
+      return route;
+    }
+  }
+
+  /** 清掉这台主机的网关缓存（失败路径与 1013 都要清，下一次建连才会重新查询）。 */
+  private clearHostGatewayCache(routeKey: string, reason: string): void {
+    if (routeKey.length === 0) {
+      return;
+    }
+    LinkLog.write('gateway', '清除线路缓存：' + reason);
+    try {
+      this.store.saveHostGateway(routeKey, '').catch(() => undefined);
+    } catch (error) {
+      logWarn('gateway cache clear failed');
     }
   }
 
@@ -4260,7 +4437,13 @@ export class AppRuntime {
       this.applyAgentTeamState(parseAgentTeamState(raw));
       this.notify();
     } catch (error) {
-      // 投影是锦上添花，失败不打扰用户。
+      // 投影是锦上添花，失败不打扰用户；但别让团队协作行永远停在「读取中…」：
+      // 第一次就读不到时按「不支持」显示，下次开面板/下一轮结束会再试。
+      if (!this.agentTeamChecked) {
+        this.agentTeamChecked = true;
+        this.agentTeamSupported = false;
+        this.notify();
+      }
       logWarn('projections unavailable');
     }
   }
@@ -4269,7 +4452,12 @@ export class AppRuntime {
   private applyAgentTeamState(state: HostAgentTeamState): void {
     this.agentTeamChecked = true;
     this.agentTeamSupported = state.supported;
-    this.agentTeamEnabled = state.supported ? state.enabled : false;
+    if (!state.supported) {
+      this.agentTeamEnabled = false;
+    } else if (state.hasEnabled) {
+      this.agentTeamEnabled = state.enabled;
+    }
+    // 投影没带 enabled 时保留客户端刚切出来的值（Host 只推名册/任务板，不推开关）。
     this.agentTeamMembers = state.members;
     this.agentTeamTasks = state.tasks;
   }
@@ -4317,10 +4505,19 @@ export class AppRuntime {
       this.refreshProjections().catch(() => undefined);
       return '';
     } catch (error) {
-      const reason: string = errorMessage(error);
+      // 主机没有这条 RPC（旧版插件/旧版 dsh）：降级成「主机不支持」，别再让人点。
+      const endpointMissing: boolean = agentTeamEndpointMissing(error);
+      // 「主机不支持」这类错误优先展示 Host 原文，别被通用文案盖掉真实原因。
+      const reason: string = endpointMissing && error instanceof RemoteGatewayError
+        ? error.message
+        : errorMessage(error);
       this.agentTeamToggling = false;
       this.agentTeamEnabled = previous;
       this.errorMsg = reason;
+      if (endpointMissing) {
+        this.agentTeamChecked = true;
+        this.agentTeamSupported = false;
+      }
       this.notify();
       return reason;
     }
@@ -5402,11 +5599,12 @@ export class AppRuntime {
   }
 
   /** 探测服务端是否给本连接下发 TURN/STUN 配置，供后续 WebRTC 直连使用。 */
-  private async probeIceConfig(relay: RelayTransport): Promise<void> {
+  private async probeIceConfig(relay: RelayTransport, gatewayOrigin: string): Promise<void> {
     try {
       const info: RelayConnectionInfo = relay.connectionInfo();
       const api: RemoteServerApi = await this.ensureApi();
-      const ice: string = await api.iceServersJson(info.connectionId);
+      // 连接专属的 TURN 凭据跟控制通道走同一条线路（pro 线路的主机只认 pro 的接口）。
+      const ice: string = await api.iceServersJson(info.connectionId, gatewayOrigin);
       if (ice.length === 0) {
         logInfo('turn/credentials -> empty（服务端未配置 TURN/STUN，直连不可用）');
         return;
@@ -6019,6 +6217,11 @@ export class AppRuntime {
     }
     // 退避**永不耗尽**：前 6 档 1→30 秒快速重试，之后 60/120/240/300 秒长退避一直试下去。
     // 只有授权类错误（verdict.stopAutoReconnect，上面已 return）才停。
+    // 「服务器要求重新选路」不是链路出问题：缓存已在 onClose 里清掉，下一枪就是新线路，
+    // 所以不消耗退避档位，退回 1 秒快速重连。
+    if (verdict !== undefined && verdict.rediscoverGateway && this.reconnectAttempt > 0) {
+      this.reconnectAttempt = 0;
+    }
     const index: number = Math.min(this.reconnectAttempt, AppRuntime.RECONNECT_DELAYS_MS.length - 1);
     const delay: number = AppRuntime.RECONNECT_DELAYS_MS[index];
     this.reconnectAttempt += 1;
@@ -7779,6 +7982,31 @@ export function errorMessage(error: Object): string {
   return '操作失败';
 }
 
+/**
+ * 这次失败是不是「主机上根本没有这条 RPC」。
+ *
+ * 用于智能体团队开关：有的 Host 有 `agentTeam` 投影但插件/内核版本还没实现
+ * `agentTeams/setEnabled`，第一次点开关失败后应降级成「主机不支持」，而不是一直报错。
+ */
+function agentTeamEndpointMissing(error: Object): boolean {
+  let code: string = '';
+  if (error instanceof RemoteGatewayError) {
+    code = error.code;
+  } else if (error instanceof RemoteClientError) {
+    code = error.code;
+  } else {
+    return false;
+  }
+  const upper: string = code.toUpperCase();
+  if (upper === 'METHOD_NOT_ALLOWED' || upper === 'METHOD_NOT_FOUND' || upper === 'FEATURE_NOT_SUPPORTED'
+    || upper === 'NOT_FOUND' || upper === 'UNSUPPORTED' || upper === 'ENDPOINT_NOT_FOUND') {
+    return true;
+  }
+  const text: string = errorMessage(error).toLowerCase();
+  return text.indexOf('not allowed') >= 0 || text.indexOf('not found') >= 0
+    || text.indexOf('not support') >= 0 || text.indexOf('unknown endpoint') >= 0;
+}
+
 /** Re-throw helper: catch-clause values have no type, wrap them in a real Error first. */
 function asError(error: Object): Error {
   if (error instanceof Error) {
@@ -7804,6 +8032,26 @@ function isTransportFailure(error: Object): boolean {
     || text.indexOf('not been authorized') >= 0 || text.indexOf('relay connection') >= 0
     || text.indexOf('连接已断开') >= 0 || text.indexOf('链路静默') >= 0
     || text.indexOf('transport') >= 0 || text.indexOf('closed') >= 0;
+}
+
+/**
+ * 这次失败是不是「这条线路本身到不了」——比 isTransportFailure 宽一点。
+ *
+ * 它只用在网关缓存作废判断上：pro 网关 DNS 解析不了 / TLS 挂了 / 连接被拒时，
+ * 报的是 `CONNECTION_FAILED` +「无法连接服务器：…」，按 isTransportFailure 的字面量
+ * 是匹配不上的，但那恰恰说明「缓存里那条线路不通」，必须回退标准地址。
+ * 不去改 isTransportFailure：它在「复用连接后要不要重连」等地方有自己的语义，别顺手放大。
+ */
+function isRouteFailure(error: Object): boolean {
+  if (isTransportFailure(error)) {
+    return true;
+  }
+  if (error instanceof RemoteApiError && error.code === 'CONNECTION_FAILED') {
+    return true;
+  }
+  const text: string = errorMessage(error).toLowerCase();
+  return text.indexOf('无法连接服务器') >= 0 || text.indexOf('connection failed') >= 0
+    || text.indexOf('websocket') >= 0 || text.indexOf('dns') >= 0;
 }
 
 /** True when the Server rejected our credentials (as opposed to a network/transport fault). */

@@ -4,7 +4,8 @@ import { common } from '@kit.AbilityKit';
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
 import { DeviceIdentity, TokenPair } from '../model/Types';
-import { randomBytes, uuidV7, randomId, toBase64Url } from '../crypto/Bytes';
+import { randomBytes, uuidV7, randomId, toBase64Url, bytesToHex } from '../crypto/Bytes';
+import { sha256 } from '../crypto/Sha256';
 import { x25519Public } from '../crypto/X25519';
 import { jsonStr, jsonNum, asArray, asRecord } from '../protocol/Types';
 import { logWarn, logError } from '../util/Log';
@@ -73,6 +74,18 @@ function encodeUtf8(text: string): Uint8Array {
 function decodeUtf8(bytes: Uint8Array): string {
   const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
   return decoder.decodeToString(bytes);
+}
+
+/**
+ * 网关缓存的 preferences 键。
+ *
+ * scope 里带着服务器地址、账号和服务端 deviceId，不适合直接当键（键会原样落盘），
+ * 所以只留 SHA-256 摘要。摘要截到 128 位：preferences 的键有 80 字节上限
+ * （`dshremote.hostGateway.v1.` 25 字节 + 32 个十六进制字符 = 57 字节，留足余量），
+ * 而缓存条目只有「用户自己的主机」这个量级，128 位撞不上。
+ */
+function hostGatewayKey(scope: string): string {
+  return 'dshremote.hostGateway.v1.' + bytesToHex(sha256(encodeUtf8(scope))).substring(0, 32);
 }
 
 /** Persisted server + account config. */
@@ -844,6 +857,22 @@ export class SecureStore {
     } catch (error) {
       logWarn('last host save failed');
     }
+  }
+
+  /**
+   * 这台主机上次走通的网关地址（`https://dsh.r2049.cn` 或同环境 pro 网关）。
+   *
+   * scope 是「Server + 账号 + 本机设备 + 目标主机」拼出来的路由键，用它区分不同主机；
+   * 键名再做一次 SHA-256，免得把邮箱/deviceId 原样写进 preferences 的键里。
+   * 空串 = 没有缓存（下次建连时现查）。
+   */
+  loadHostGateway(scope: string): string {
+    return this.getSync(hostGatewayKey(scope), '');
+  }
+
+  /** 缓存网关地址；传空串等于清除。 */
+  async saveHostGateway(scope: string, origin: string): Promise<void> {
+    await this.putSync(hostGatewayKey(scope), origin);
   }
 
   /** 缓存的主机信息（重连用）；没有就是空串。 */

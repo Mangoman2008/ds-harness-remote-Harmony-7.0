@@ -16181,14 +16181,16 @@ function assistantFileCards(source: string): ChatFileCard[] {
     match = inline.exec(body);
   }
   const links: RegExp = /\[([^\]\n]*)\]\(([^)\s]+)\)/g;
-  match = links.exec(body);
+  // 行内代码里的方括号/圆括号是字面量，先剔掉再认链接（避免把示例文本当成交付文件）。
+  const plain: string = body.replace(/`[^`\n]+`/g, '');
+  match = links.exec(plain);
   while (match !== null) {
     // 前面紧挨着 ! 的是图片语法（![alt](src)），跳过
     const at: number = match.index - 1;
-    if (at < 0 || body.charAt(at) !== '!') {
+    if (at < 0 || plain.charAt(at) !== '!') {
       collectChatFileCard(match[2], cards, seen);
     }
-    match = links.exec(body);
+    match = links.exec(plain);
   }
   return cards;
 }

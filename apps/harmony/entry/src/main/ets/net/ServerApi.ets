@@ -4,7 +4,7 @@ import { jsonStr, jsonNum, jsonBool, jsonArr, asArray, asRecord } from '../proto
 import { AccountLoginResult, TokenPair, RemoteHostDevice, AuthorizedPeerDevice, DeviceIdentity } from '../model/Types';
 
 /** Fallback when the bundle info cannot be read; must match AppScope/app.json5. */
-const CLIENT_VERSION_FALLBACK: string = '0.17.344-lan';
+const CLIENT_VERSION_FALLBACK: string = '0.17.345-lan';
 
 let clientVersionValue: string = CLIENT_VERSION_FALLBACK;
 
@@ -55,6 +55,24 @@ export class RemoteApiError extends Error {
 export class HostPresence {
   online: boolean = false;
   lastSeenAt: number = 0;
+}
+
+/**
+ * 一台 Host 该走哪个网关（`GET /api/v1/routing/hosts/{hostId}` 的结果）。
+ *
+ * 三种情况要分开，调用方才能决定「要不要缓存 / 要不要重试」：
+ * - 正常：`origin` 是校验过的地址（标准站点或同环境 pro 网关），`lane` 是服务端给的名字；
+ * - `endpointMissing`：当前 Server 没有这个端点（老 Server 回 404 NOT_FOUND），
+ *   按标准地址静默连接，既不缓存也不报错；
+ * - `failed`：查询本身失败（网络/鉴权/响应不合法），同样先按标准地址连，但连不上时值得再查一次。
+ */
+export class HostGatewayRoute {
+  /** 可用地址（已按 protocol.md §8.1 白名单校验，绝不会是响应里随意给的地址）。 */
+  origin: string = '';
+  /** 服务端给的线路名：standard / pro；端点不存在或失败时为空。 */
+  lane: string = '';
+  endpointMissing: boolean = false;
+  failed: boolean = false;
 }
 
 export class OAuthProvider {
@@ -163,6 +181,24 @@ export function normalizeServerUrl(input: string): string {
     throw new Error('服务器地址必须使用 https');
   }
   return `${scheme}://${hostPort}${pathPart}`;
+}
+
+/**
+ * 官方部署的同环境「专业线路」网关（对齐上游 0.6.9）。
+ *
+ * 分线路由只在官方部署上有：Server 在 `GET /api/v1/routing/hosts/{hostId}` 里
+ * 用 `lane: 'pro'` + `apiBaseUrl` + `deviceWsUrl` 告诉我们该走哪个地址。
+ * 自部署站点没有同环境网关，永远返回同一个站点，不能把凭据发往响应里给的任意地址
+ * （protocol.md §8.1：官方部署只接受预设的同环境 Gateway）。
+ */
+export function proGateway(baseUrl: string): string {
+  if (baseUrl === 'https://dsh.r2049.cn') {
+    return 'https://pro.r2049.cn';
+  }
+  if (baseUrl === 'https://test-dsh.r2049.cn') {
+    return 'https://test-pro.r2049.cn';
+  }
+  return baseUrl;
 }
 
 export function websocketUrl(baseUrl: string): string {
@@ -497,14 +533,66 @@ export class RemoteServerApi {
   }
 
   /**
+   * 查询这台 Host 当前该走哪个网关（上游 0.6.9 的移动端分线路由）。
+   *
+   * 协议（protocol.md §8.1）：`GET /api/v1/routing/hosts/{hostId}`，Bearer 用账号 token，
+   * 返回 `{ lane: 'standard' | 'pro', apiBaseUrl, deviceWsUrl }`。
+   * 只在「标准站点 + 预设的同环境 pro 网关」之间选，响应里给的其它地址一律拒绝
+   * （不能把账号凭据发往服务端随口指定的主机）。
+   *
+   * 老 Server 没有这个端点，回 404 `NOT_FOUND`——按标准地址静默处理，不打扰用户。
+   *
+   * `budgetMs > 0` 时用更短的超时：这只是建连前的一次小查询，不能把连接总预算吃光，
+   * 慢就按标准地址走（调用方会把这次算作「查询失败」，连不上时再查一次）。
+   */
+  async discoverHostGateway(hostId: string, budgetMs: number = 0): Promise<HostGatewayRoute> {
+    const route: HostGatewayRoute = new HostGatewayRoute();
+    route.origin = this.baseUrl;
+    let text: string;
+    try {
+      text = await this.requestText('/api/v1/routing/hosts/' + encodeURIComponent(hostId),
+        'GET', undefined, this.requireToken(), this.baseUrl, budgetMs);
+    } catch (error) {
+      if (error instanceof RemoteApiError && error.status === 404
+        && (error.code === 'NOT_FOUND' || error.code === 'METHOD_NOT_FOUND'
+          || error.code === 'REQUEST_FAILED' || error.code === 'INVALID_MESSAGE')) {
+        route.endpointMissing = true;
+        return route;
+      }
+      throw error as Error;
+    }
+    let root: Record<string, Object> | undefined = undefined;
+    try {
+      root = asRecord(JSON.parse(text) as Object);
+    } catch (error) {
+      root = undefined;
+    }
+    if (root === undefined) {
+      throw new RemoteApiError('INVALID_MESSAGE', 'The server returned an invalid Host gateway response.', 0);
+    }
+    route.lane = jsonStr(root, 'lane', '');
+    if (route.lane === 'standard') {
+      return route;
+    }
+    const peer: string = proGateway(this.baseUrl);
+    if (route.lane !== 'pro' || jsonStr(root, 'apiBaseUrl', '') !== peer
+      || jsonStr(root, 'deviceWsUrl', '') !== websocketUrl(peer)) {
+      throw new RemoteApiError('INVALID_MESSAGE', 'Unexpected Host gateway endpoint.', 0);
+    }
+    route.origin = peer;
+    return route;
+  }
+
+  /**
    * 拉取本连接的短期 ICE 配置（STUN/TURN）。
    * 直连（lan/p2p/turn）的前提就是这个接口能返回 iceServers；返回空数组说明服务端没配 TURN。
+   * 连接专属的资源跟控制通道走同一条线路，所以要带上 gateway。
    */
-  async iceServersJson(connectionId: string): Promise<string> {
+  async iceServersJson(connectionId: string, gateway: string = this.baseUrl): Promise<string> {
     const token = this.requireToken();
     const text: string = await this.requestText(
       `/api/v1/turn/credentials?connection_id=${encodeURIComponent(connectionId)}`,
-      'GET', undefined, token);
+      'GET', undefined, token, gateway);
     const root: Object = JSON.parse(text) as Object;
     const record: Record<string, Object> | undefined = asRecord(root);
     const servers: Object[] | undefined = record !== undefined ? asArray(record['iceServers']) : undefined;
@@ -534,8 +622,10 @@ export class RemoteServerApi {
   }
 
   private async requestText(path: string, method: string, body: string | undefined,
-    bearer: string | undefined): Promise<string> {
+    bearer: string | undefined, origin: string = this.baseUrl, timeoutMs: number = 0): Promise<string> {
     const client = http.createHttp();
+    // 单次请求的超时覆盖：0 = 用这个 API 实例的默认预算。
+    const budget: number = timeoutMs > 0 ? timeoutMs : this.timeoutMs;
     try {
       const header: Record<string, string> = {
         'Accept': 'application/json',
@@ -557,14 +647,14 @@ export class RemoteServerApi {
         header: header,
         extraData: body,
         expectDataType: http.HttpDataType.STRING,
-        connectTimeout: this.timeoutMs,
-        readTimeout: this.timeoutMs
+        connectTimeout: budget,
+        readTimeout: budget
       };
-      const resp = await client.request(`${this.baseUrl}${path}`, options);
+      const resp = await client.request(`${origin}${path}`, options);
       const text = typeof resp.result === 'string' ? resp.result : '';
       const status = resp.responseCode;
       if (status < 200 || status >= 300) {
-        throw this.mapError(text, status);
+        throw this.mapError(text, status, path);
       }
       return text;
     } catch (e) {
@@ -577,7 +667,7 @@ export class RemoteServerApi {
     }
   }
 
-  private mapError(text: string, status: number): RemoteApiError {
+  private mapError(text: string, status: number, path: string): RemoteApiError {
     let detail = 'The server rejected the request.';
     let serverCode = '';
     let serverMessage = '';
@@ -607,7 +697,9 @@ export class RemoteServerApi {
       } else if (status === 403) {
         code = 'AUTH_REQUIRED';
       } else if (status === 404) {
-        code = 'DEVICE_NOT_FOUND';
+        // 路由发现端点的 404 是「服务端没有这个能力」，不能跟「找不到设备」混为一谈：
+        // 前者要静默回落到标准站点，后者要如实报给用户。
+        code = path.startsWith('/api/v1/routing/') ? 'NOT_FOUND' : 'DEVICE_NOT_FOUND';
       } else if (status === 409) {
         code = 'DEVICE_OWNERSHIP_REQUIRED';
       } else if (status === 429) {

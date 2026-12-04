@@ -129,6 +129,8 @@ export class ChatItem {
   reason: string = '';
   questions: ChatQuestion[] = [];
   questionOutcome: string = ''; // '' pending | 'answered' | 'queued' | 'cancelled'
+  /** 折叠的工具组正在跑时，最后那条命令的尾部文字（跑马灯用）。 */
+  runTail: string = '';
   /** 该消息对应的事件序号，用于「从这里分叉」。 */
   seq: number = 0;
   rev: number = 0;

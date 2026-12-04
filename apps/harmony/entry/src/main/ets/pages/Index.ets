@@ -3100,6 +3100,14 @@ struct Index {
       }
     }
     row.toolState = running ? 'running' : (failed ? 'failed' : 'finished');
+    if (running) {
+      for (let cursor: number = end - 1; cursor >= start; cursor -= 1) {
+        if (source[cursor].toolState === 'running') {
+          row.runTail = this.toolFirstLine(source[cursor]);
+          break;
+        }
+      }
+    }
     return row;
   }
 
@@ -14030,7 +14038,29 @@ struct Index {
       Text(item.text)
         .fontSize(this.fs(12))
         .fontColor(this.pal().text2)
-      if (item.summary.length > 0) {
+      if (item.toolState === 'running' && item.runTail.length > 0) {
+        // 组里还有工具在跑：两行快速跑马灯（「机器正在疯狂干活」的观感）
+        Column({ space: 1 }) {
+          Text(item.runTail)
+            .fontSize(this.fs(10))
+            .fontColor('#22D3EE')
+            .fontFamily('monospace')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.MARQUEE })
+            .marqueeOptions({ start: true, step: 8, fromStart: true, delay: 0 })
+            .width('100%')
+          Text(this.tr('运行中…'))
+            .fontSize(this.fs(10))
+            .fontColor(this.pal().text2)
+            .fontFamily('monospace')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.MARQUEE })
+            .marqueeOptions({ start: true, step: 6, fromStart: true, delay: 0 })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      } else if (item.summary.length > 0) {
         Text(item.summary)
           .fontSize(this.fs(11))
           .fontColor(this.pal().text3)

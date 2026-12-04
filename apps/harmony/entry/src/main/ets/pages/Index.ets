@@ -13822,22 +13822,23 @@ struct Index {
     const NOISE: string = '0123456789ABCDEF<>/\\|_-=+*#%&';
     const width: number = this.isLandscape ? 72 : 38;
     this.rainTick = this.rainTick + 1;
+    // 思考文本压成一行后再按宽度切成两段：只有一行内容时也一定显示两行，
+    // 上面是较早的内容、下面是刚写出来的内容（不再出现「只有一行」）。
+    const text: string = this.currentThinkingText();
+    if (text.length === 0) {
+      return;
+    }
+    const both: number = width * 2;
+    const tail: string = text.length > both ? text.substring(text.length - both) : text;
+    // 不足两行宽时前面补空格，保证第二行有内容、布局不跳
+    const padded: string = tail.length < both ? ' '.repeat(both - tail.length) + tail : tail;
+    const chunks: string[] = [padded.substring(0, width), padded.substring(width)];
     const lines: string[] = ['', ''];
-    let any: boolean = false;
     for (let row = 0; row < 2; row++) {
-      const source: string = this.thinkingLineOf(row);
-      if (source.length > 0) {
-        any = true;
-      }
-      if (source.length === 0) {
-        lines[row] = '';
-        continue;
-      }
-      // 只取尾部，保证看到的是最新的思考内容
-      const tail: string = source.length > width ? source.substring(source.length - width) : source;
+      const chunk: string = chunks[row];
       let out: string = '';
-      for (let i = 0; i < tail.length; i++) {
-        const ch: string = tail.charAt(i);
+      for (let i = 0; i < chunk.length; i++) {
+        const ch: string = chunk.charAt(i);
         // 约 1/4 的字符这一帧还在「乱码」状态，随 tick 往后挪，形成解码波
         const scrambling: boolean = ch !== ' ' && (i + this.rainTick + row * 3) % 4 === 0;
         if (scrambling) {
@@ -13848,9 +13849,7 @@ struct Index {
       }
       lines[row] = out;
     }
-    if (any || this.thinkingRain.length === 0) {
-      this.thinkingRain = lines;
-    }
+    this.thinkingRain = lines;
   }
 
   /** 取真实思考文本的倒数第 row+1 行（1 = 最后一行），压成单行并截尾。 */

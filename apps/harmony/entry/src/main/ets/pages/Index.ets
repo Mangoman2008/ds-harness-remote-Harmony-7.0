@@ -11761,6 +11761,83 @@ struct Index {
       .border({ width: 1, color: this.pal().border })
     }, (row: BotViewRow) => 'v:' + row.id)
 
+    // 主会话里的 DS-Bot 密钥卡片：Bot 等密钥时不用切到 Bot 面板就能直接填
+    ForEach(this.runtime.sessionSecretCards(), (row: BotSecretRow) => {
+      Column({ space: 6 }) {
+        Text(this.tr('Bot 在等一个密钥') + (row.name.length > 0 ? ' · ' + row.name : ''))
+          .fontSize(this.fs(12))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal().text)
+          .width('100%')
+        if (row.purpose.length > 0) {
+          Text(row.purpose)
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text2)
+            .maxLines(2)
+            .width('100%')
+        }
+        TextInput({ text: this.botSecretDraft[row.id] !== undefined ? this.botSecretDraft[row.id] : '',
+          placeholder: this.tr('在这里填入（不会进聊天记录）') })
+          .type(InputType.Password)
+          .height(36)
+          .fontSize(this.fs(12))
+          .width('100%')
+          .backgroundColor(this.pal().inputBg)
+          .fontColor(this.pal().text)
+          .placeholderColor(this.pal().text3)
+          .borderRadius(10)
+          .border({ width: 1, color: this.pal().border })
+          .padding({ left: 10, right: 10 })
+          .onChange((value: string) => {
+            const next: Record<string, string> = {};
+            for (const key of Object.keys(this.botSecretDraft)) {
+              next[key] = this.botSecretDraft[key];
+            }
+            next[row.id] = value;
+            this.botSecretDraft = next;
+          })
+        Row({ space: 8 }) {
+          Text(this.tr('取消请求'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor(this.pal().chip)
+            .borderRadius(8)
+            .onClick(() => {
+              this.runtime.answerBotSecretCancel(row.id).catch(() => undefined);
+            })
+          Text(this.tr('用已有密钥'))
+            .fontSize(this.fs(11))
+            .fontColor('#22D3EE')
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor('rgba(34,211,238,0.12)')
+            .borderRadius(8)
+            .onClick(() => {
+              this.runtime.answerBotSecretAllow(row.id).catch(() => undefined);
+            })
+          Text(this.tr('保存'))
+            .fontSize(this.fs(11))
+            .fontColor('#34D399')
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .backgroundColor('rgba(52,211,153,0.12)')
+            .borderRadius(8)
+            .onClick(() => {
+              const value: string = this.botSecretDraft[row.id] !== undefined
+                ? this.botSecretDraft[row.id] : '';
+              if (value.length > 0) {
+                this.runtime.answerBotSecretSet(row.id, value).catch(() => undefined);
+              }
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(10)
+      .backgroundColor(this.pal().card)
+      .borderRadius(10)
+      .border({ width: 1, color: 'rgba(245,166,35,0.45)' })
+    }, (row: BotSecretRow) => 'ssec:' + row.id)
+
     // 输入坞与主会话同一套（圆角输入框 + 圆形发送键），Bot 侧只换发送目标
     ChatDock({
       value: this.botInput,

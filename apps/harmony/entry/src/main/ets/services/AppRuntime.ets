@@ -1480,6 +1480,55 @@ export class AppRuntime {
     }
   }
 
+  /**
+   * 主会话视图里该显示的 DS-Bot 卡片：Bot 的密钥请求如果指向当前会话，
+   * 就直接在聊天页弹出来（不用先切到 Bot 面板）。
+   */
+  sessionSecretCards(): BotSecretRow[] {
+    const out: BotSecretRow[] = [];
+    if (this.currentSessionId.length === 0) {
+      return out;
+    }
+    for (const row of this.botTeam.secrets) {
+      if (row.sessionId === this.currentSessionId) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  /** 后台轻量轮询 DS-Bot 状态（20 秒一次），只为让会话里的卡片能自己冒出来。 */
+  private botAutoTimer: number = -1;
+  private botAutoFailures: number = 0;
+
+  startBotAutoPoll(): void {
+    if (this.botAutoTimer >= 0) {
+      return;
+    }
+    this.botAutoTimer = setInterval(() => {
+      if (this.core === undefined || this.botSending) {
+        return;
+      }
+      this.refreshBotTeam().then(() => {
+        this.botAutoFailures = 0;
+      }).catch(() => {
+        this.botAutoFailures += 1;
+        if (this.botAutoFailures >= 3 && this.botAutoTimer >= 0) {
+          clearInterval(this.botAutoTimer);
+          this.botAutoTimer = -1;
+        }
+      });
+    }, 20000);
+  }
+
+  stopBotAutoPoll(): void {
+    if (this.botAutoTimer >= 0) {
+      clearInterval(this.botAutoTimer);
+      this.botAutoTimer = -1;
+    }
+    this.botAutoFailures = 0;
+  }
+
   /** 当前 Bot 的密钥卡片（按 botId 过滤）。 */
   botSecretCards(): BotSecretRow[] {
     const out: BotSecretRow[] = [];
@@ -2184,6 +2233,7 @@ export class AppRuntime {
       // 手机还会顺手把「胶囊」要轮播的几行字交给保活模块（PC 不启用）
       KeepAlive.setCapsuleProvider((): string[] => this.capsuleLines());
       this.probeBotTeam();
+      this.startBotAutoPoll();
       KeepAlive.start().catch(() => undefined);
       // 精简历史：主机侧把历史工具参数/输出转摘要（remote.history.configure）
       this.applyCompactHistory().catch(() => undefined);

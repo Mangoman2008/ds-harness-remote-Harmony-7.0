@@ -12179,9 +12179,29 @@ struct Index {
               .fontColor(row.color.length > 0 ? row.color : '#22D3EE')
           }
         }
-        ChatBubbleView(row.kind === 'user' ? 'user' : 'assistant', row.text,
-          this.botRowClock(row.time, row.live), row.fileNames,
-          this.pal().text, this.pal().inputBg, this.pal().text2, this.pal().text3)
+        if (row.kind === 'user') {
+          ChatBubbleView('user', row.text,
+            this.botRowClock(row.time, row.live), row.fileNames,
+            this.pal().text, this.pal().inputBg, this.pal().text2, this.pal().text3)
+        } else {
+          // Bot 的回复按 Markdown 渲染：以前用纯文本气泡，`**加粗**`、代码块、链接都原样露出
+          Column({ space: 2 }) {
+            Column() {
+              this.MarkdownText(row.text, row.live)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+            .backgroundColor(this.pal().inputBg)
+            .borderRadius(14)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.botRowClock(row.time, row.live))
+              .fontSize(this.fs(9))
+              .fontColor(this.pal().text3)
+              .padding({ left: 4 })
+          }
+          .width('100%')
+          .alignItems(row.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+        }
       }
       .width('100%')
       .alignItems(row.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)

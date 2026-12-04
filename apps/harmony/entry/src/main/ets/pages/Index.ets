@@ -12389,6 +12389,39 @@ struct Index {
     .height('100%')
   }
 
+  /** 工具行第一行：bash 取命令本身，其它取首行。 */
+  private toolFirstLine(item: ChatItem): string {
+    const name: string = item.toolName.toLowerCase();
+    if ((name === 'bash' || name === 'pwsh' || name === 'sh') && item.toolState === 'running') {
+      try {
+        const parsed: Record<string, Object> = JSON.parse(item.text) as Record<string, Object>;
+        const command: string = typeof parsed['command'] === 'string' ? parsed['command'] as string : '';
+        if (command.length > 0) {
+          return '$ ' + command.split('\n')[0];
+        }
+      } catch (error) {
+        // 不是 JSON 就按原样显示
+      }
+    }
+    const lines: string[] = item.text.split('\n');
+    return lines.length > 0 ? lines[0] : item.text;
+  }
+
+  /** 工具行第二行：跑着就写「运行中…」，跑完取结果最后一行非空内容。 */
+  private toolSecondLine(item: ChatItem): string {
+    if (item.toolState === 'running') {
+      return this.tr('运行中…');
+    }
+    const lines: string[] = item.text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line: string = lines[i].trim();
+      if (line.length > 0) {
+        return line.length > 200 ? line.substring(0, 200) + '…' : line;
+      }
+    }
+    return '';
+  }
+
   private sendBotInput(): void {
     const text: string = this.botInput.trim();
     if (text.length === 0) {
@@ -14029,6 +14062,7 @@ struct Index {
         .fontColor(this.pal().text2)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+      // 两行预览（参考 dsh-go）：第一行命令、第二行结果末行；运行中第二行显示「运行中…」
       if (item.summary.length > 0) {
         Text(item.summary)
           .fontSize(this.fs(11))
@@ -14037,13 +14071,24 @@ struct Index {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
       } else if (item.text.length > 0) {
-        Text(item.text)
-          .fontSize(this.fs(10))
-          .fontColor(this.pal().text3)
-          .fontFamily('monospace')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+        Column({ space: 1 }) {
+          Text(this.toolFirstLine(item))
+            .fontSize(this.fs(10))
+            .fontColor(this.pal().text3)
+            .fontFamily('monospace')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Text(this.toolSecondLine(item))
+            .fontSize(this.fs(10))
+            .fontColor(item.toolState === 'failed' ? '#F85749' : this.pal().text2)
+            .fontFamily('monospace')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
       } else {
         Blank()
       }

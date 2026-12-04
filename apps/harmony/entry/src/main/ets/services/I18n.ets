@@ -499,6 +499,7 @@ function buildEnglish(): Map<string, string> {
   map.set('正在切换到 ', 'Switching to ');
   map.set('切换失败：', 'Switch failed: ');
   map.set('图片加载中…', 'Loading image…');
+  map.set('运行中…', 'Running…');
   map.set('Bot 在等一个密钥', 'The Bot is waiting for a secret');
   map.set('在这里填入（不会进聊天记录）', 'Enter it here (never added to the chat)');
   map.set('用已有密钥', 'Use saved key');

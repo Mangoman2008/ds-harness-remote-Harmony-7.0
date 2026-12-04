@@ -13830,9 +13830,10 @@ struct Index {
     }
     const both: number = width * 2;
     const tail: string = text.length > both ? text.substring(text.length - both) : text;
-    // 不足两行宽时前面补空格，保证第二行有内容、布局不跳
-    const padded: string = tail.length < both ? ' '.repeat(both - tail.length) + tail : tail;
-    const chunks: string[] = [padded.substring(0, width), padded.substring(width)];
+    // 不足两行时按现有内容对半分，不做左补空格（补空格会让第二行只剩几个字，
+    // 看起来像「两个字符在重复」）。两行都放真实内容，长短不齐也没关系。
+    const split: number = tail.length >= both ? width : Math.ceil(tail.length / 2);
+    const chunks: string[] = [tail.substring(0, split), tail.substring(split)];
     const lines: string[] = ['', ''];
     for (let row = 0; row < 2; row++) {
       const chunk: string = chunks[row];
@@ -13840,7 +13841,7 @@ struct Index {
       for (let i = 0; i < chunk.length; i++) {
         const ch: string = chunk.charAt(i);
         // 约 1/4 的字符这一帧还在「乱码」状态，随 tick 往后挪，形成解码波
-        const scrambling: boolean = ch !== ' ' && (i + this.rainTick + row * 3) % 4 === 0;
+        const scrambling: boolean = ch !== ' ' && (i + this.rainTick + row * 3) % 5 === 0;
         if (scrambling) {
           out += NOISE.charAt(Math.floor(Math.random() * NOISE.length));
         } else {

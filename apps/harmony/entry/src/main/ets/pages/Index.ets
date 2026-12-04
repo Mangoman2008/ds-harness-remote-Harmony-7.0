@@ -156,6 +156,8 @@ struct Index {
   @State thinkingRain: string[] = ['', ''];
   private rainTimer: number = -1;
   private rainTick: number = 0;
+  /** 滚动位移（浮点累加，支持“每帧 2.5 字”这种非整数速度）。 */
+  private rainShift: number = 0;
   @State currentSessionId: string = '';
   @State currentSessionTitle: string = '';
   @State connectedHostName: string = '';
@@ -13802,6 +13804,7 @@ struct Index {
     const NOISE: string = '0123456789ABCDEF<>/\\|_-=+*#%&';
     const width: number = this.isLandscape ? 72 : 38;
     this.rainTick = this.rainTick + 1;
+    this.rainShift += 2.5;
     const text: string = this.currentThinkingText();
     if (text.length === 0) {
       return;
@@ -13817,7 +13820,8 @@ struct Index {
     for (let row = 0; row < 2; row++) {
       // 下行比上行滞后半行，两行连起来像一条流动的字符带
       // 每帧左移 2 个字符（比原来快一倍）；下行再错开 3/4 行，两行的流动感更明显
-      const offset: number = (this.rainTick * 3 + row * Math.floor(width * 0.75)) % source.length;
+      // 每帧 2.5 字：用浮点累加再取整，避免只能按整数速度走
+      const offset: number = (Math.floor(this.rainShift) + row * Math.floor(width * 0.75)) % source.length;
       let out: string = '';
       for (let i = 0; i < width; i++) {
         const ch: string = source.charAt((offset + i) % source.length);

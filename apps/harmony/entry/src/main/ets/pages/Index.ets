@@ -13782,7 +13782,7 @@ struct Index {
     this.refreshThinkingRain();
     this.rainTimer = setInterval(() => {
       this.refreshThinkingRain();
-    }, 90);
+    }, 70);
   }
 
   private stopThinkingRain(): void {
@@ -13817,12 +13817,12 @@ struct Index {
     for (let row = 0; row < 2; row++) {
       // 下行比上行滞后半行，两行连起来像一条流动的字符带
       // 每帧左移 2 个字符（比原来快一倍）；下行再错开 3/4 行，两行的流动感更明显
-      const offset: number = (this.rainTick * 2 + row * Math.floor(width * 0.75)) % source.length;
+      const offset: number = (this.rainTick * 3 + row * Math.floor(width * 0.75)) % source.length;
       let out: string = '';
       for (let i = 0; i < width; i++) {
         const ch: string = source.charAt((offset + i) % source.length);
         // 随机（不是按位置取模）决定这个字这一帧是否还是“乱码”，避免 123321 那种规律
-        const scrambling: boolean = ch !== ' ' && Math.random() < 0.30;
+        const scrambling: boolean = ch !== ' ' && Math.random() < 0.35;
         out += scrambling ? NOISE.charAt(Math.floor(Math.random() * NOISE.length)) : ch;
       }
       lines[row] = out;

@@ -726,8 +726,8 @@ function buildEnglish(): Map<string, string> {
   map.set('连接诊断', 'Connection diagnostics');
   map.set('连接详情', 'Connection details');
   map.set('链路日志（已落盘，重启 App 也保留）', 'Link log (persisted; survives app restart)');
-  map.set('鲸娘在干活', 'Mochi is working');
-  map.set('鲸娘在待命（设置里可关掉）', 'Mochi is idle (can be turned off in settings)');
+  map.set('鱼娘在干活', 'Mochi is working');
+  map.set('鱼娘在待命（设置里可关掉）', 'Mochi is idle (can be turned off in settings)');
   // —— 对齐上游 0.6.9：隐藏离线主机 / 工作区路径与新建文件夹 / 发送防误触 / 交接卡片 / 配色与聊天排版 ——
   map.set('隐藏离线', 'Hide offline');
   map.set('显示全部', 'Show all');

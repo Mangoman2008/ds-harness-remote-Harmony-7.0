@@ -137,6 +137,8 @@ export class BotSecretRow {
 }
 
 export class BotTeam {
+  /** 主 Bot 的 id（state.mainBotId），列表里要给它单独的蓝色标识。 */
+  mainBotId: string = '';
   bots: BotCardRow[] = [];
   rooms: BotCardRow[] = [];
   cards: BotCardRow[] = [];
@@ -445,6 +447,7 @@ function parseBotCard(value: Object): BotCardRow | undefined {
 export function parseBotTeam(value: Record<string, Object>): BotTeam {
   const team: BotTeam = new BotTeam();
   team.readOnly = asBool(value['readOnly']) === true;
+  team.mainBotId = jsonStr(value, 'mainBotId', '');
   team.revision = jsonNum(value, 'revision', 0);
   // state.work.turns：每 2 秒随 state 回来的「哪个会话有一轮在跑」——私聊 running 的唯一来源
   const stateWork: Record<string, Object> | undefined = asRecord(value['work']);

@@ -3041,7 +3041,7 @@ struct Index {
   private petHint(): string {
     const state: string = this.runtime.petState();
     if (state === 'working') {
-      return this.tr('鲸娘在干活');
+      return this.tr('鱼娘在干活');
     }
     if (state === 'waiting') {
       return this.tr('等你确认');
@@ -12556,7 +12556,7 @@ struct Index {
                   }
                 })
                 .catch(() => undefined);
-            })
+            }, bot.id)
           }
         }, (bot: BotCardRow) => 'bot:' + bot.id)
         if (this.botRoomsUi.length > 0) {
@@ -12629,23 +12629,38 @@ struct Index {
     }
   }
 
+  /** 这个 bot 是不是主 Bot（用 state.mainBotId 精确判定，不靠顺序猜）。 */
+  private botIsMain(botId: string): boolean {
+    if (botId.length === 0) {
+      return false;
+    }
+    const mainId: string = this.runtime.botTeam.mainBotId;
+    if (mainId.length > 0) {
+      return botId === mainId;
+    }
+    // 主机没给 mainBotId 时退化成「列表第一个」（DS-Bot 的目录顺序就是主 Bot 在前）
+    const bots: BotCardRow[] = this.runtime.botTeam.bots;
+    return bots.length > 0 && bots[0].id === botId;
+  }
+
   @Builder
   BotTeamRow(badge: string, name: string, subtitle: string, role: string, timeText: string,
-    running: boolean, clickable: boolean, action: () => void) {
+    running: boolean, clickable: boolean, action: () => void, botId: string = '') {
     Row({ space: 12 }) {
       // 44dp 头像位：主 Bot 用「键帽」样式（蓝色圆角方块 + 白字，像 1️⃣ 那种观感），
       // 其他 Bot / 群聊保持浅色圆底占位，一眼能分出主 Bot。
       Stack() {
         Text(name.length > 0 ? name.substring(0, 1) : badge)
           .fontSize(16)
-          .fontWeight(role === this.tr('主 Bot') ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(role === this.tr('主 Bot') ? '#FFFFFF' : this.pal().info)
+          .fontWeight(this.botIsMain(botId) ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.botIsMain(botId) ? '#FFFFFF' : this.pal().info)
       }
       .width(44)
       .height(44)
       .alignContent(Alignment.Center)
-      .backgroundColor(role === this.tr('主 Bot') ? this.pal().accent : this.pal().infoSoft)
-      .borderRadius(role === this.tr('主 Bot') ? 12 : 22)
+      // 主 Bot 固定用品牌蓝（不跟主题色走）：和 1️⃣ 那种蓝键帽一样，一眼分出主 Bot
+      .backgroundColor(this.botIsMain(botId) ? '#4D6BFE' : this.pal().infoSoft)
+      .borderRadius(this.botIsMain(botId) ? 12 : 22)
       Column({ space: 3 }) {
         Text(name.length > 0 ? name : this.tr('未命名'))
           .fontSize(15)

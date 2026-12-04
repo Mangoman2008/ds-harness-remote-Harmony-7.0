@@ -223,6 +223,8 @@ function buildEnglish(): Map<string, string> {
   map.set('没有找到可用素材，继续用 emoji', 'No usable assets found, staying on emoji');
   map.set('思考', 'Thinking');
   map.set('保存', 'Save');
+  map.set('相关文件', 'Related files');
+  map.set('点击预览', 'Tap to preview');
   map.set('已保存', 'Saved');
   map.set('保存失败：', 'Save failed: ');
   map.set('读取图片失败：', 'Could not read the image: ');

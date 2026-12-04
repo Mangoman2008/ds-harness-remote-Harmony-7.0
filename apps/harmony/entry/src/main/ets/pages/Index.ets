@@ -2053,6 +2053,16 @@ struct Index {
   }
 
   /** 这条助手消息有没有可点开的文件（没有就不建卡片的空节点）。 */
+  /** 文件卡左上角的类型角标：md / zip / pdf / docx，取不到就给 FILE。 */
+  private fileExtBadge(name: string): string {
+    const dot: number = name.lastIndexOf('.');
+    if (dot < 0 || dot === name.length - 1) {
+      return 'FILE';
+    }
+    const ext: string = name.substring(dot + 1).toUpperCase();
+    return ext.length > 4 ? ext.substring(0, 4) : ext;
+  }
+
   private hasMessageFileCards(item: ChatItem): boolean {
     return !item.streaming && assistantFileCards(this.visibleFileCardText(item)).length > 0;
   }
@@ -9965,11 +9975,23 @@ struct Index {
    */
   @Builder
   MessageFileCards(text: string) {
-    Column({ space: 6 }) {
+    Column({ space: 8 }) {
+      Text(this.tr('相关文件') + ' · ' + assistantFileCards(text).length)
+        .fontSize(this.fs(10))
+        .fontColor(this.pal().text3)
+        .width('100%')
       ForEach(assistantFileCards(text), (card: ChatFileCard) => {
-        Row({ space: 8 }) {
-          Text(fileCardGlyph(card.name))
-            .fontSize(this.fs(16))
+        Row({ space: 10 }) {
+          // 类型角标：比 🔗 图标更像“文件卡”，一眼能分清 md / zip / pdf
+          Text(this.fileExtBadge(card.name))
+            .fontSize(this.fs(9))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#22D3EE')
+            .width(34)
+            .height(34)
+            .textAlign(TextAlign.Center)
+            .backgroundColor('rgba(34,211,238,0.12)')
+            .borderRadius(8)
           Column({ space: 2 }) {
             Text(card.name)
               .fontSize(this.fs(13))
@@ -9978,13 +10000,11 @@ struct Index {
               .textAlign(TextAlign.Start)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (card.size > 0) {
-              Text(sizeLabel(card.size))
-                .fontSize(this.fs(10))
-                .fontColor(this.pal().text3)
-                .width('100%')
-                .textAlign(TextAlign.Start)
-            }
+            Text(card.size > 0 ? sizeLabel(card.size) : this.tr('点击预览'))
+              .fontSize(this.fs(10))
+              .fontColor(this.pal().text3)
+              .width('100%')
+              .textAlign(TextAlign.Start)
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
@@ -9993,10 +10013,11 @@ struct Index {
             .fontColor(this.pal().text3)
         }
         .width('100%')
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .padding({ left: 10, right: 10, top: 10, bottom: 10 })
         .backgroundColor(this.pal().card)
-        .borderRadius(10)
+        .borderRadius(12)
         .border({ width: 1, color: this.pal().border })
+        .shadow({ radius: 6, color: 'rgba(0,0,0,0.06)', offsetY: 2 })
         .onClick(() => {
           this.routeFilePreview(card.path, card.size);
         })

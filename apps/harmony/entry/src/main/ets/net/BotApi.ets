@@ -227,6 +227,16 @@ export class BotApi {
     return await this.call('send', payload);
   }
 
+  /**
+   * 让主机自己读一张 markdown 图片（路径可以是主机上任意位置，由 DS-Bot 校验）。
+   * 返回 `{ mime, bytes }`，bytes 是 base64；比 workspaceFiles 宽松，
+   * 会话工作区之外的图（例如 .dsh/bot/workspace 里的）只能靠它。
+   */
+  async markdownImage(sessionId: string, path: string): Promise<Record<string, Object>> {
+    const payload: Record<string, Object> = { 'sessionId': sessionId, 'path': path };
+    return await this.call('markdown-image', payload);
+  }
+
   /** 取一张图片附件的字节（base64）。 */
   async image(sessionId: string, attachmentId: string, preview: boolean): Promise<Record<string, Object>> {
     const payload: Record<string, Object> = {

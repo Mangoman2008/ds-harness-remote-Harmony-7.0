@@ -2997,6 +2997,13 @@ export class AppRuntime {
           // 还是不行就走下面的统一提示
         }
       }
+      // 工作区读不到时再试 DS-Bot 的 markdown-image：它按 Bot 的会话校验路径，
+      // 能读 .dsh/bot/workspace 这类不在当前会话工作区里的图（真机上最常见的就是它）。
+      const viaBot: string = await this.readImageViaBotMarkdown(path);
+      if (viaBot.length > 0) {
+        LinkLog.write('img', 'md image 用 DS-Bot 读到: ' + path);
+        return viaBot;
+      }
       // 落到 link.log（hilog 缓冲很小，排查时经常已经被刷掉）
       LinkLog.write('img', 'md image failed: ' + path + ' — ' + text);
       if (text.indexOf('outside the workspace') >= 0) {
@@ -3004,6 +3011,35 @@ export class AppRuntime {
       }
       throw this.fileAccessHint(asError(error));
     }
+  }
+
+  /** 用 DS-Bot 的 markdown-image 读图（按 Bot 会话校验路径）；读不到返回空串。 */
+  private async readImageViaBotMarkdown(path: string): Promise<string> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return '';
+    }
+    const sessions: string[] = [];
+    if (this.botTargetKind === 'bot' && this.botTargetSession.length > 0) {
+      sessions.push(this.botTargetSession);
+    }
+    for (const bot of this.botTeam.bots) {
+      if (bot.sessionId.length > 0 && sessions.indexOf(bot.sessionId) < 0 && sessions.length < 3) {
+        sessions.push(bot.sessionId);
+      }
+    }
+    for (const sessionId of sessions) {
+      try {
+        const value: Record<string, Object> = await api.markdownImage(sessionId, path);
+        const bytes: string = jsonStr(value, 'bytes', '');
+        if (bytes.length > 0) {
+          return bytes;
+        }
+      } catch (error) {
+        // 这个会话不认，换下一个
+      }
+    }
+    return '';
   }
 
   /**

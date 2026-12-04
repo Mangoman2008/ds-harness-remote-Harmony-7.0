@@ -92,6 +92,19 @@ export function ChatBubbleView(kind: string, text: string, time: string, files: 
   .justifyContent(kind === 'user' ? FlexAlign.End : FlexAlign.Start)
 }
 
+/** 输入坞左侧的一颗动作按钮（图片 / 文件 / 提示词…）。 */
+export class DockAction {
+  icon: Resource = $r('app.media.ic_more');
+  label: string = '';
+  onTap: () => void = () => {};
+
+  constructor(icon: Resource, label: string, onTap: () => void) {
+    this.icon = icon;
+    this.label = label;
+    this.onTap = onTap;
+  }
+}
+
 /**
  * 输入坞：圆角输入框 + 圆形发送键（和主会话工具坞同一套尺寸与观感）。
  * Bot 面板只替换发送目标与附件行为，外观与主会话一致。
@@ -109,9 +122,30 @@ export struct ChatDock {
   @Prop dockBorder: string = '';
   onChange: (v: string) => void = () => {};
   onSend: () => void = () => {};
+  /** 左侧动作按钮；为空时只有输入框（保持旧外观）。 */
+  @Prop actions: DockAction[] = [];
+  @Prop chip: string = '';
 
   build() {
-    Row({ space: 10 }) {
+    Row({ space: this.actions.length > 0 ? 8 : 10 }) {
+      ForEach(this.actions, (action: DockAction) => {
+        Row() {
+          Image(action.icon)
+            .width(20)
+            .height(20)
+            .fillColor(this.fg)
+        }
+        .width(40)
+        .height(40)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(20)
+        .backgroundColor(this.chip.length > 0 ? this.chip : this.inputBg)
+        .border({ width: 1, color: this.dockBorder })
+        .onClick(() => {
+          action.onTap();
+        })
+      }, (action: DockAction) => 'dock:' + action.label)
       TextInput({ text: this.value, placeholder: this.placeholder })
         .layoutWeight(1)
         .height(ChatMetrics.dockButton)

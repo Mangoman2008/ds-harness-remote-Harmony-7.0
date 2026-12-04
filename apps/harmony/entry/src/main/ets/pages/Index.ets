@@ -20,7 +20,7 @@ import { BotApprovalRow, BotCardRow, BotConnectorRow, BotNotice, BotQuestionRow,
 import { BOT_ORIGIN, botApprovalToChatItem, botRowToChatItem, botRowVisible } from '../services/BotChatAdapter';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
-import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
+import { ChatBubbleView, ChatDock, ChatMetrics, DockAction, KitButton, EmptyState } from './ChatKit';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
@@ -13138,6 +13138,20 @@ struct Index {
       placeholderColor: this.pal().text3,
       accent: this.pal().accent,
       dockBorder: this.pal().border,
+      chip: this.pal().chip,
+      actions: [
+        new DockAction($r('app.media.ic_image'), 'image', () => {
+          this.sendBotImages();
+        }),
+        new DockAction($r('app.media.ic_attach_file'), 'file', () => {
+          this.sendBotFiles();
+        }),
+        new DockAction($r('app.media.ic_prompt'), 'prompt', () => {
+          this.botMoreOpen = false;
+          this.botSkillsOpen = true;
+          this.runtime.loadHostSkills().catch(() => undefined);
+        })
+      ],
       onChange: (value: string) => {
         this.botInput = value;
       },
@@ -13561,14 +13575,6 @@ struct Index {
           .width('100%')
           .padding({ left: 4, bottom: 2 })
         if (this.botTargetIdUi.length > 0) {
-          KitButton({ label: this.tr('图'), icon: $r('app.media.ic_image'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
-            this.botMoreOpen = false;
-            // 三项都走鸿蒙原生能力：拍照 cameraPicker、相册 PhotoViewPicker、
-            // 跨设备 ServiceCollaborationKit（与主会话共用 CollabMenu）
-            this.collabForBotId = this.botTargetIdUi;
-            this.collabForBot = this.botTargetIdUi.length > 0;
-            this.botImageMenuOpen = true;
-          }})
           KitButton({ label: this.tr('工作区'), icon: $r('app.media.ic_attach_file'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;
             this.runtime.openBotWorkspaceBrowser().then(() => {
@@ -13576,10 +13582,6 @@ struct Index {
             }).catch((error: Error) => {
               promptAction.showToast({ message: this.tr('打不开工作区：') + error.message });
             });
-          }})
-          KitButton({ label: this.tr('上传'), icon: $r('app.media.ic_plus'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
-            this.botMoreOpen = false;
-            this.sendBotFiles();
           }})
           KitButton({ label: this.tr('技能'), icon: $r('app.media.ic_mic'), fg: this.pal().text, bg: this.pal().card, stroke: this.pal().border, dangerFg: this.pal().danger, dangerBg: this.pal().dangerSoft, onTap: () => {
             this.botMoreOpen = false;

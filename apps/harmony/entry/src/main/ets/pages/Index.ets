@@ -7527,7 +7527,7 @@ struct Index {
               .fillColor(this.pal().text2)
               .objectFit(ImageFit.Contain)
           }
-          .width(this.compactDock() ? 30 : 34)
+          .width(this.compactDock() ? 40 : 46)
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
@@ -7551,7 +7551,7 @@ struct Index {
               .fillColor(this.pal().text2)
               .objectFit(ImageFit.Contain)
           }
-          .width(this.compactDock() ? 30 : 34)
+          .width(this.compactDock() ? 40 : 46)
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
@@ -7577,7 +7577,7 @@ struct Index {
               .fillColor(this.pal().text2)
               .objectFit(ImageFit.Contain)
           }
-          .width(this.compactDock() ? 30 : 34)
+          .width(this.compactDock() ? 40 : 46)
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)

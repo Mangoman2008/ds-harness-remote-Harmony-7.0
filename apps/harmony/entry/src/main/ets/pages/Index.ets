@@ -14930,7 +14930,10 @@ struct Index {
    */
   private headerTitleCap(): number {
     const width: number = this.windowWidthVp > 0 ? this.windowWidthVp : 360;
-    return Math.max(120, Math.min(200, width - 260));
+    // 右侧 3 颗按钮各 40vp + 8 边距；左侧返回键 38vp。标题居中，两侧都要让出来，
+    // 再减掉胶囊自身左右内边距 20，才是文字能用的宽度。
+    const cap: number = width - 2 * 128 - 20;
+    return Math.max(72, Math.min(200, cap));
   }
 
   private compactHeader(): boolean {

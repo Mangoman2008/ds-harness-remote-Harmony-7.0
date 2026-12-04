@@ -524,6 +524,20 @@ export class AppRuntime {
   private petSpeech: string = '';
   private petSpeechUntil: number = 0;
 
+  /** 长任务陪伴：这一轮超过 30 秒就提醒一次（每轮只提醒一次）。 */
+  private longTaskSaid: boolean = false;
+
+  /** 每一轮检查一次是否已经跑太久；由定时器或事件顺带调用。 */
+  checkLongTask(): void {
+    if (!this.generating || this.longTaskSaid || this.turnStartedAt <= 0) {
+      return;
+    }
+    if (Date.now() - this.turnStartedAt > 30000) {
+      this.longTaskSaid = true;
+      this.sayPet('这个有点久，我盯着呢', 8000);
+    }
+  }
+
   /** 让鱼娘说一句（事件驱动），ms 后回到状态台词。 */
   sayPet(text: string, ms: number): void {
     this.petSpeech = text;
@@ -538,8 +552,10 @@ export class AppRuntime {
     const state: string = this.petState();
     if (state === 'working') {
       return this.petLooksLikeCoding()
-        ? ['正在敲代码，马上好', '别催别催，这个活有点难', '等我捋捋这段代码'][tick % 3]
-        : ['让我想想…', '再等等，马上就好了', '这个我得琢磨一下'][tick % 3];
+        ? ['正在敲代码，马上好', '别催别催，这个活有点难', '等我捋捋这段代码',
+           '这段有点绕，我仔细看看', '马上改完，别急'][tick % 5]
+        : ['让我想想…', '再等等，马上就好了', '这个我得琢磨一下',
+           '快好了，让我理一理', '在想一个靠谱的办法'][tick % 5];
     }
     if (state === 'waiting') {
       return '你看一眼嘛，卡在确认上了';
@@ -547,7 +563,7 @@ export class AppRuntime {
     if (state === 'done') {
       return '完工啦，好开心！';
     }
-    return ['鱼娘待命中', '等你派活'][tick % 2];
+    return ['鱼娘待命中', '等你派活', '我在呢，随时喊我', '闲着也是闲着'][tick % 4];
   }
 
   /** 最近几条工具调用里有没有写代码/跑命令（决定鱼娘说“敲代码”还是“让我想想”）。 */
@@ -7995,7 +8011,9 @@ export class AppRuntime {
       this.turnStartedAt = Date.now();
       this.turnSteps = 0;
       this.lastTurnSummary = '';
+      this.longTaskSaid = false;
       KeepAlive.clearCapsulePulse();
+      this.sayPet('收到，马上办！', 3000);
     } else if (event.type === 'turn/end') {
       this.generating = false;
       const elapsed: number = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : 0;
@@ -8005,7 +8023,12 @@ export class AppRuntime {
         + (usage.length > 0 ? ' · ' + usage : '');
       this.turnStartedAt = 0;
       this.petDoneAt = Date.now();
-      this.sayPet('完工啦，好开心！', 7000);
+      const reason: string = jsonStr(event.data, 'reason', '');
+      if (reason.length > 0 && reason.indexOf('cancel') < 0) {
+        this.sayPet('哎呀，报错了…', 8000);
+      } else {
+        this.sayPet('完工啦，好开心！', 7000);
+      }
       // 实况窗插播一条「完成」：手机锁屏/后台时胶囊直接亮绿，12 秒后回到常规轮播
       KeepAlive.pulseCapsule([
         '完成 · ' + (elapsed > 0 ? AppRuntime.durationText(elapsed) : '刚刚'),

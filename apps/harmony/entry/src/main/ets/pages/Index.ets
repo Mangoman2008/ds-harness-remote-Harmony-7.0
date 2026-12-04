@@ -600,6 +600,8 @@ struct Index {
     if (this.petTalkTimer < 0) {
       this.petTalkTimer = setInterval(() => {
         this.petTalkTick = this.petTalkTick + 1;
+        // 顺带检查“这一轮是不是跑太久了”，久了让鱼娘提醒一句
+        this.runtime.checkLongTask();
       }, 4000);
     }
     // 桌宠精灵图：素材（dsh-go 的 whale-girl 包）只在本机存在，缺省时自动回退到 emoji

@@ -12397,17 +12397,28 @@ struct Index {
         const parsed: Record<string, Object> = JSON.parse(item.text) as Record<string, Object>;
         const command: string = typeof parsed['command'] === 'string' ? parsed['command'] as string : '';
         if (command.length > 0) {
-          return '$ ' + command.split('\n')[0];
+          return '$ ' + this.tailText(command.split('\n')[0], 160);
         }
       } catch (error) {
         // 不是 JSON 就按原样显示
       }
     }
     const lines: string[] = item.text.split('\n');
-    return lines.length > 0 ? lines[0] : item.text;
+    return this.tailText(lines.length > 0 ? lines[0] : item.text, 160);
   }
 
-  /** 工具行第二行：跑着就写「运行中…」，跑完取结果最后一行非空内容。 */
+  /**
+   * 只留「后面的部分」：不截断前段加省略号，而是直接给出末尾。
+   * 命令/输出太长时，看得见最新的尾部才有用。
+   */
+  private tailText(text: string, limit: number): string {
+    if (text.length <= limit) {
+      return text;
+    }
+    return text.substring(text.length - limit);
+  }
+
+  /** 工具行第二行：跑着就写「运行中…」，跑完取结果最后一行非空内容的尾部。 */
   private toolSecondLine(item: ChatItem): string {
     if (item.toolState === 'running') {
       return this.tr('运行中…');
@@ -12416,7 +12427,7 @@ struct Index {
     for (let i = lines.length - 1; i >= 0; i--) {
       const line: string = lines[i].trim();
       if (line.length > 0) {
-        return line.length > 200 ? line.substring(0, 200) + '…' : line;
+        return this.tailText(line, 160);
       }
     }
     return '';

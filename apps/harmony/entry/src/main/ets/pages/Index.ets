@@ -2044,6 +2044,19 @@ struct Index {
     return lines.slice(0, 18).join('\n') + '\n\n…';
   }
 
+  /** 文件卡从「这条消息实际显示的正文」里抽：巡检心跳只认可见部分，敏感内容按打码后的文本。 */
+  private visibleFileCardText(item: ChatItem): string {
+    if (item.text.length > 0 && this.heartbeatBody(item).length > 0) {
+      return this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item);
+    }
+    return this.bubbleText(item);
+  }
+
+  /** 这条助手消息有没有可点开的文件（没有就不建卡片的空节点）。 */
+  private hasMessageFileCards(item: ChatItem): boolean {
+    return !item.streaming && assistantFileCards(this.visibleFileCardText(item)).length > 0;
+  }
+
   private deviceDetail(): RemoteHostDevice | undefined {
     for (const device of this.devices) {
       if (device.deviceId === this.deviceDetailId) {
@@ -9947,6 +9960,53 @@ struct Index {
   }
 
   /**
+   * 助手交付文件卡：图标 + 文件名（有大小才显示）。
+   * 点击直接走 routeFilePreview，大小留 0 由它自己 stat，不额外发 RPC。
+   */
+  @Builder
+  MessageFileCards(text: string) {
+    Column({ space: 6 }) {
+      ForEach(assistantFileCards(text), (card: ChatFileCard) => {
+        Row({ space: 8 }) {
+          Text(fileCardGlyph(card.name))
+            .fontSize(this.fs(16))
+          Column({ space: 2 }) {
+            Text(card.name)
+              .fontSize(this.fs(13))
+              .fontColor(this.pal().text)
+              .width('100%')
+              .textAlign(TextAlign.Start)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (card.size > 0) {
+              Text(sizeLabel(card.size))
+                .fontSize(this.fs(10))
+                .fontColor(this.pal().text3)
+                .width('100%')
+                .textAlign(TextAlign.Start)
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Text('›')
+            .fontSize(this.fs(15))
+            .fontColor(this.pal().text3)
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor(this.pal().card)
+        .borderRadius(10)
+        .border({ width: 1, color: this.pal().border })
+        .onClick(() => {
+          this.routeFilePreview(card.path, card.size);
+        })
+      }, (card: ChatFileCard) => card.path)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /**
    * 行内片段渲染：一段文字里混排加粗/斜体/删除线/行内代码/链接。
    * 用 Text + Span 保证整段能正常换行；行内代码靠 textBackgroundStyle 上底色。
    */
@@ -10856,7 +10916,10 @@ struct Index {
               .onClick(() => {
                 this.toggleReasoning(item);
               })
-              if (item.streaming && item.text.length === 0 && item.reasoning.length > 0) {
+              // 只要这轮还在跑、正文还没出来，就滚（item.streaming 有时比 generating 晚一拍，
+              // 只认 streaming 会出现「思考不动」；两个条件取或更稳）
+              if ((item.streaming || this.generating) && item.text.length === 0
+                && item.reasoning.length > 0) {
                 // 正在思考、还没出正文：最后两行快速跑马灯（「脑子在飞转」的观感）
                 Column({ space: 1 }) {
                   Text(this.reasonLine(item.reasoning, 1))
@@ -10928,6 +10991,10 @@ struct Index {
             } else {
               this.MarkdownText(this.bubbleText(item), item.streaming)
             }
+          }
+          // 助手交付的本机文件：行内代码绝对路径 / markdown 本地链接，点卡开现有预览
+          if (this.hasMessageFileCards(item)) {
+            this.MessageFileCards(this.visibleFileCardText(item))
           }
           if (item.timestamp > 0) {
             Row({ space: 8 }) {
@@ -12970,6 +13037,10 @@ struct Index {
             .backgroundColor(this.pal().inputBg)
             .borderRadius(14)
             .alignItems(HorizontalAlign.Start)
+            // Bot 交付的本机文件也出卡片（和主会话同一套解析/样式）
+            if (!row.live && assistantFileCards(row.text).length > 0) {
+              this.MessageFileCards(row.text)
+            }
             Text(this.botRowClock(row.time, row.live))
               .fontSize(this.fs(9))
               .fontColor(this.pal().text3)
@@ -15846,6 +15917,16 @@ class MdSegment {
   isImage: boolean = false;
 }
 
+/**
+ * 助手回复里可以点开的本机文件。
+ * size 解析时留 0（不额外发 RPC），点开时由 routeFilePreview 自己按需 stat。
+ */
+class ChatFileCard {
+  path: string = '';
+  name: string = '';
+  size: number = 0;
+}
+
 /** 预览拖动的基准倍数：这个放大倍数下 1:1 的手感已被确认舒服。 */
 const PREVIEW_PAN_REFERENCE_SCALE: number = 1.5;
 /** 放大后拖动速度的上限倍数，避免高倍时过于灵敏。 */
@@ -15997,6 +16078,143 @@ function splitMdImages(body: string): MdSegment[] {
     out.push(textSeg);
   }
   return out;
+}
+
+/** 图片继续走现有图片渲染，不在文件卡里重复出现。 */
+const CHAT_FILE_IMAGE_EXTS: string[] = [
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'heic', 'heif', 'avif'
+];
+
+/**
+ * 去掉 ``` 围栏里的整段内容：代码块是命令/日志，里面的路径不当成交付文件。
+ * 没闭合的围栏把后面都当代码（保守，不硬猜）。
+ */
+function stripFencedCode(source: string): string {
+  const out: string[] = [];
+  let inFence: boolean = false;
+  for (const line of source.split(String.fromCharCode(10))) {
+    if (line.trim().startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) {
+      out.push(line);
+    }
+  }
+  return out.join(String.fromCharCode(10));
+}
+
+/** 只认绝对路径 + 带扩展名的文件；目录、URL、超长扩展名一律不认。 */
+function plausibleChatFilePath(path: string): boolean {
+  if (path.length < 4 || !path.startsWith('/') || path.startsWith('//')) {
+    return false;
+  }
+  if (path.indexOf('://') >= 0 || path.indexOf('`') >= 0) {
+    return false;
+  }
+  if (path.indexOf(String.fromCharCode(10)) >= 0 || path.indexOf(String.fromCharCode(13)) >= 0
+    || path.indexOf(String.fromCharCode(9)) >= 0) {
+    return false;
+  }
+  const name: string = path.substring(path.lastIndexOf('/') + 1);
+  if (name.length === 0 || name === '.' || name === '..') {
+    return false;
+  }
+  const dot: number = name.lastIndexOf('.');
+  if (dot <= 0 || dot === name.length - 1) {
+    return false;
+  }
+  const ext: string = name.substring(dot + 1).toLowerCase();
+  return /^[a-z0-9]{1,8}$/.test(ext);
+}
+
+/** 收一张卡：先规范化（file://、百分号编码），再校验、去重。 */
+function collectChatFileCard(raw: string, cards: ChatFileCard[], seen: Set<string>): void {
+  let target: string = raw.trim();
+  if (target.startsWith('<') && target.endsWith('>')) {
+    target = target.substring(1, target.length - 1);
+  }
+  if (target.toLowerCase().startsWith('file://')) {
+    target = target.substring('file://'.length);
+  }
+  // 本地路径偶尔带 ?query / #anchor：截掉再判断
+  const cutAt: number = target.search(/[?#]/);
+  if (cutAt >= 0) {
+    target = target.substring(0, cutAt);
+  }
+  try {
+    target = decodeURIComponent(target);
+  } catch (error) {
+    // 文件名里本来就有 % 时 decode 会抛，保留原样即可
+  }
+  if (!plausibleChatFilePath(target)) {
+    return;
+  }
+  const ext: string = AppRuntime.extOf(target);
+  if (CHAT_FILE_IMAGE_EXTS.indexOf(ext) >= 0) {
+    return;
+  }
+  if (seen.has(target)) {
+    return;
+  }
+  seen.add(target);
+  const card: ChatFileCard = new ChatFileCard();
+  card.path = target;
+  card.name = target.substring(target.lastIndexOf('/') + 1);
+  cards.push(card);
+}
+
+/**
+ * 从助手回复里抽文件卡。
+ *
+ * 规则刻意保守：只认「行内代码里的绝对路径」与「markdown 链接指向的本地路径」，
+ * 普通句子里的路径不成卡；同一条消息同一路径只出一张。
+ */
+function assistantFileCards(source: string): ChatFileCard[] {
+  const cards: ChatFileCard[] = [];
+  const seen: Set<string> = new Set<string>();
+  const body: string = stripFencedCode(source);
+  const inline: RegExp = /`([^`\n]+)`/g;
+  let match: RegExpExecArray | null = inline.exec(body);
+  while (match !== null) {
+    collectChatFileCard(match[1], cards, seen);
+    match = inline.exec(body);
+  }
+  const links: RegExp = /\[([^\]\n]*)\]\(([^)\s]+)\)/g;
+  match = links.exec(body);
+  while (match !== null) {
+    // 前面紧挨着 ! 的是图片语法（![alt](src)），跳过
+    const at: number = match.index - 1;
+    if (at < 0 || body.charAt(at) !== '!') {
+      collectChatFileCard(match[2], cards, seen);
+    }
+    match = links.exec(body);
+  }
+  return cards;
+}
+
+/** 文件卡图标：按扩展名给一个，不额外加载资源。 */
+function fileCardGlyph(name: string): string {
+  const ext: string = AppRuntime.extOf(name);
+  if (ext === 'pdf') {
+    return '📕';
+  }
+  if (['doc', 'docx', 'odt', 'rtf'].indexOf(ext) >= 0) {
+    return '📄';
+  }
+  if (['xls', 'xlsx', 'csv', 'ods'].indexOf(ext) >= 0) {
+    return '📊';
+  }
+  if (['ppt', 'pptx', 'odp'].indexOf(ext) >= 0) {
+    return '📽';
+  }
+  if (['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz'].indexOf(ext) >= 0) {
+    return '🗜';
+  }
+  if (['md', 'markdown', 'txt', 'log', 'rst'].indexOf(ext) >= 0) {
+    return '📝';
+  }
+  return '📄';
 }
 
 /** 把 Markdown 拆成可渲染的行，并去掉会裸露的标记符号。 */

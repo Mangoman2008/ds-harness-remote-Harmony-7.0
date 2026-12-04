@@ -13799,26 +13799,28 @@ struct Index {
     const NOISE: string = '0123456789ABCDEF<>/\\|_-=+*#%&';
     const width: number = this.isLandscape ? 72 : 38;
     this.rainTick = this.rainTick + 1;
-    // 思考文本压成一行后再按宽度切成两段：只有一行内容时也一定显示两行，
-    // 上面是较早的内容、下面是刚写出来的内容（不再出现「只有一行」）。
     const text: string = this.currentThinkingText();
     if (text.length === 0) {
       return;
     }
     const both: number = width * 2;
     const tail: string = text.length > both ? text.substring(text.length - both) : text;
-    // 不足两行时按现有内容对半分，不做左补空格（补空格会让第二行只剩几个字，
-    // 看起来像「两个字符在重复」）。两行都放真实内容，长短不齐也没关系。
+    // 不足两行时按内容对半分（不补空格，避免“只有两个字在抖”）
     const split: number = tail.length >= both ? width : Math.ceil(tail.length / 2);
     const chunks: string[] = [tail.substring(0, split), tail.substring(split)];
     const lines: string[] = ['', ''];
     for (let row = 0; row < 2; row++) {
       const chunk: string = chunks[row];
+      // 两行错开一帧：同样的“尾部噪声”在上下两行不同相位，看起来是一条信息在流动
+      const frame: number = this.rainTick - row;
       let out: string = '';
+      // 只让最后 5 个字符抖动（逐字揭示：前面已出现的内容固定不动），像打字机光标
+      const tailStart: number = Math.max(0, chunk.length - 5);
       for (let i = 0; i < chunk.length; i++) {
         const ch: string = chunk.charAt(i);
-        // 约 1/4 的字符这一帧还在「乱码」状态，随 tick 往后挪，形成解码波
-        const scrambling: boolean = ch !== ' ' && (i + this.rainTick + row * 3) % 5 === 0;
+        const inTail: boolean = i >= tailStart && ch !== ' ';
+        // 尾窗里的字符按帧轮流“未定”，越靠后越容易在抖
+        const scrambling: boolean = inTail && ((i + frame) % 2 === 0 || i >= chunk.length - 2);
         if (scrambling) {
           out += NOISE.charAt(Math.floor(Math.random() * NOISE.length));
         } else {

@@ -13803,29 +13803,23 @@ struct Index {
     if (text.length === 0) {
       return;
     }
-    const both: number = width * 2;
-    const tail: string = text.length > both ? text.substring(text.length - both) : text;
-    // 不足两行时按内容对半分（不补空格，避免“只有两个字在抖”）
-    const split: number = tail.length >= both ? width : Math.ceil(tail.length / 2);
-    const chunks: string[] = [tail.substring(0, split), tail.substring(split)];
+    // 取一段足够长的真实文本，然后让窗口每帧往左移一个字 —— 这才有“滚动”的感觉，
+    // 而不是字符在原地闪。
+    const pool: number = width * 4;
+    const source: string = text.length > pool ? text.substring(text.length - pool) : text;
+    if (source.length === 0) {
+      return;
+    }
     const lines: string[] = ['', ''];
     for (let row = 0; row < 2; row++) {
-      const chunk: string = chunks[row];
-      // 两行错开一帧：同样的“尾部噪声”在上下两行不同相位，看起来是一条信息在流动
-      const frame: number = this.rainTick - row;
+      // 下行比上行滞后半行，两行连起来像一条流动的字符带
+      const offset: number = (this.rainTick + row * (width / 2)) % source.length;
       let out: string = '';
-      // 只让最后 5 个字符抖动（逐字揭示：前面已出现的内容固定不动），像打字机光标
-      const tailStart: number = Math.max(0, chunk.length - 5);
-      for (let i = 0; i < chunk.length; i++) {
-        const ch: string = chunk.charAt(i);
-        const inTail: boolean = i >= tailStart && ch !== ' ';
-        // 尾窗里的字符按帧轮流“未定”，越靠后越容易在抖
-        const scrambling: boolean = inTail && ((i + frame) % 2 === 0 || i >= chunk.length - 2);
-        if (scrambling) {
-          out += NOISE.charAt(Math.floor(Math.random() * NOISE.length));
-        } else {
-          out += ch;
-        }
+      for (let i = 0; i < width; i++) {
+        const ch: string = source.charAt((offset + i) % source.length);
+        // 随机（不是按位置取模）决定这个字这一帧是否还是“乱码”，避免 123321 那种规律
+        const scrambling: boolean = ch !== ' ' && Math.random() < 0.28;
+        out += scrambling ? NOISE.charAt(Math.floor(Math.random() * NOISE.length)) : ch;
       }
       lines[row] = out;
     }

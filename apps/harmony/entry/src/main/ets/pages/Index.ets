@@ -12626,18 +12626,19 @@ struct Index {
   BotTeamRow(badge: string, name: string, subtitle: string, role: string, timeText: string,
     running: boolean, clickable: boolean, action: () => void) {
     Row({ space: 12 }) {
-      // 44dp 圆形头像位：没有自定义头像时用首字 + 色块占位（与主会话消息行头像同规格）
+      // 44dp 头像位：主 Bot 用「键帽」样式（蓝色圆角方块 + 白字，像 1️⃣ 那种观感），
+      // 其他 Bot / 群聊保持浅色圆底占位，一眼能分出主 Bot。
       Stack() {
         Text(name.length > 0 ? name.substring(0, 1) : badge)
           .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal().info)
+          .fontWeight(role === this.tr('主 Bot') ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(role === this.tr('主 Bot') ? '#FFFFFF' : this.pal().info)
       }
       .width(44)
       .height(44)
       .alignContent(Alignment.Center)
-      .backgroundColor(this.pal().infoSoft)
-      .borderRadius(22)
+      .backgroundColor(role === this.tr('主 Bot') ? this.pal().accent : this.pal().infoSoft)
+      .borderRadius(role === this.tr('主 Bot') ? 12 : 22)
       Column({ space: 3 }) {
         Text(name.length > 0 ? name : this.tr('未命名'))
           .fontSize(15)

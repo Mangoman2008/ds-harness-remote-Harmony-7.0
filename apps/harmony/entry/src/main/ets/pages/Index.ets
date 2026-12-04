@@ -15,8 +15,8 @@ import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
 import { WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } from '../net/HarnessClient';
 import { PluginSettingField, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow } from '../net/BotCatalog';
-import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow, BotViewAction,
-  BotViewRow, botRowKey } from '../net/BotApi';
+import { BotApprovalRow, BotCardRow, BotConnectorRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow,
+  BotViewAction, BotViewRow, botRowKey } from '../net/BotApi';
 import { BOT_ORIGIN, botApprovalToChatItem, botRowToChatItem, botRowVisible } from '../services/BotChatAdapter';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
@@ -12168,7 +12168,92 @@ struct Index {
       Scroll() {
         Column({ space: 12 }) {
           this.BotSettingsSection(this.tr('模型供应商'), this.runtime.botProviderRows())
-          this.BotSettingsSection(this.tr('连接器'), this.runtime.botConnectorRows())
+          // 连接器：可以直接连/断开/重试（以前只列名字）
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Text(this.tr('连接器'))
+                .fontSize(this.fs(11))
+                .fontColor(this.pal().text3)
+                .layoutWeight(1)
+              Text(this.tr('刷新'))
+                .fontSize(this.fs(11))
+                .fontColor('#22D3EE')
+                .onClick(() => {
+                  this.runtime.loadBotConnectors().catch(() => undefined);
+                })
+            }
+            .width('100%')
+            if (this.runtime.botConnectors.length === 0) {
+              Text(this.tr('读取中…（或主机没有连接器）'))
+                .fontSize(this.fs(11))
+                .fontColor(this.pal().text3)
+                .width('100%')
+            } else {
+              ForEach(this.runtime.botConnectors, (connector: BotConnectorRow) => {
+                Column({ space: 4 }) {
+                  Row({ space: 8 }) {
+                    Text(connector.name.length > 0 ? connector.name : connector.id)
+                      .fontSize(this.fs(12))
+                      .fontColor(this.pal().text)
+                      .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(connector.state.length > 0 ? connector.state : this.tr('未知'))
+                      .fontSize(this.fs(10))
+                      .fontColor(connector.state === 'connected' ? '#34D399' : this.pal().text3)
+                  }
+                  .width('100%')
+                  if (connector.error.length > 0) {
+                    Text(connector.error)
+                      .fontSize(this.fs(10))
+                      .fontColor('#F85749')
+                      .maxLines(2)
+                      .width('100%')
+                  }
+                  Row({ space: 8 }) {
+                    Text(this.tr('连接'))
+                      .fontSize(this.fs(11))
+                      .fontColor('#34D399')
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .backgroundColor('rgba(52,211,153,0.12)')
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.runtime.botConnectorAction(connector.id, 'connect').catch(() => undefined);
+                      })
+                    Text(this.tr('重试'))
+                      .fontSize(this.fs(11))
+                      .fontColor('#22D3EE')
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .backgroundColor('rgba(34,211,238,0.12)')
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.runtime.botConnectorAction(connector.id, 'retry').catch(() => undefined);
+                      })
+                    Text(this.tr('断开'))
+                      .fontSize(this.fs(11))
+                      .fontColor(this.pal().text3)
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .backgroundColor(this.pal().chip)
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.runtime.botConnectorAction(connector.id, 'disconnect').catch(() => undefined);
+                      })
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+                .padding(8)
+                .backgroundColor(this.pal().inputBg)
+                .borderRadius(8)
+              }, (connector: BotConnectorRow) => 'conn:' + connector.id)
+            }
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor(this.pal().card)
+          .borderRadius(10)
+          .border({ width: 1, color: this.pal().border })
+          .alignItems(HorizontalAlign.Start)
           this.BotSettingsSection(this.tr('IM 接入'), this.runtime.botImRows())
           this.BotSettingsSection(this.tr('密钥（只列名字）'), this.runtime.botSecretRows())
           if (this.runtime.botTargetId.length > 0) {

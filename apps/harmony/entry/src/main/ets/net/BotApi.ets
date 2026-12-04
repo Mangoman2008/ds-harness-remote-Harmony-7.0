@@ -115,6 +115,15 @@ export class BotViewRow {
   actions: BotViewAction[] = [];
 }
 
+/** 一个连接器（state.connectors 或 connectors 端点的 items）。 */
+export class BotConnectorRow {
+  id: string = '';
+  name: string = '';
+  state: string = '';
+  error: string = '';
+  tools: number = 0;
+}
+
 /** Bot 请求的密钥（state.secretRequests，等到用户在卡片上填/允许/取消）。 */
 export class BotSecretRow {
   id: string = '';
@@ -374,6 +383,13 @@ export class BotApi {
 
   async providers(): Promise<Record<string, Object>> {
     return await this.call('providers', null);
+  }
+
+  /** 连接器动作：connect / disconnect / retry，返回最新视图。 */
+  async connectorAction(id: string, action: string): Promise<Record<string, Object>> {
+    const endpoint: string = action === 'disconnect' ? 'connector-disconnect'
+      : (action === 'retry' ? 'connector-retry' : 'connector-connect');
+    return await this.call(endpoint, { 'id': id });
   }
 
   async connectors(): Promise<Record<string, Object>> {
@@ -821,4 +837,40 @@ export function firstViewText(node: Object): string {
     }
   }
   return '';
+}
+
+/** `connectors` 视图 → 行（数组或 map 两种形态都认）。 */
+export function parseBotConnectors(value: Record<string, Object>): BotConnectorRow[] {
+  const out: BotConnectorRow[] = [];
+  const list: Object[] | undefined = asArray(value['connectors']);
+  if (list !== undefined) {
+    for (const item of list) {
+      const row: Record<string, Object> | undefined = asRecord(item);
+      if (row === undefined) {
+        continue;
+      }
+      const one: BotConnectorRow = new BotConnectorRow();
+      one.id = jsonStr(row, 'id', '');
+      one.name = jsonStr(row, 'name', one.id);
+      one.state = jsonStr(row, 'state', '');
+      one.error = jsonStr(row, 'error', '');
+      one.tools = jsonNum(row, 'tools', 0);
+      out.push(one);
+    }
+    return out;
+  }
+  const map: Record<string, Object> | undefined = asRecord(value['connectors']);
+  if (map !== undefined) {
+    for (const key of Object.keys(map)) {
+      const row: Record<string, Object> | undefined = asRecord(map[key]);
+      const one: BotConnectorRow = new BotConnectorRow();
+      one.id = key;
+      one.name = row !== undefined ? jsonStr(row, 'name', key) : key;
+      one.state = row !== undefined ? jsonStr(row, 'state', '') : '';
+      one.error = row !== undefined ? jsonStr(row, 'error', '') : '';
+      one.tools = row !== undefined ? jsonNum(row, 'tools', 0) : 0;
+      out.push(one);
+    }
+  }
+  return out;
 }

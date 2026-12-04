@@ -16,7 +16,8 @@ import { HostSkill, WorkspaceGitDiff, WorkspaceGitFile, WorkspaceGitStatus } fro
 import { PluginSettingOperation } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
-import { BotApi, BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow, BotTeam, BotViewRow,
+import { BotApi, BotApprovalRow, BotCardRow, BotConnectorRow, BotNotice, BotQuestionRow, BotRow,
+  BotSecretRow, BotTeam, BotViewRow, parseBotConnectors,
   parseBotNotices, parseBotRows, parseBotTeam, botRowKey } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
@@ -1508,6 +1509,47 @@ export class AppRuntime {
       }
     }
     this.notify();
+  }
+
+  /** 连接器列表（可操作：连接 / 断开 / 重试）。 */
+  botConnectors: BotConnectorRow[] = [];
+
+  async loadBotConnectors(): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      const value: Record<string, Object> = await api.connectors();
+      this.botConnectors = parseBotConnectors(value);
+      this.notify();
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.notify();
+    }
+  }
+
+  /** 连接器动作；失败把主机原话写回 botError。 */
+  async botConnectorAction(id: string, action: string): Promise<void> {
+    const api: BotApi | undefined = this.botClient();
+    if (api === undefined) {
+      return;
+    }
+    try {
+      const value: Record<string, Object> = await api.connectorAction(id, action);
+      const rows: BotConnectorRow[] = parseBotConnectors(value);
+      if (rows.length > 0) {
+        this.botConnectors = rows;
+      } else {
+        await this.loadBotConnectors();
+      }
+      LinkLog.write('bot', '连接器 ' + action + ' ' + id + ' ok');
+      this.notify();
+    } catch (error) {
+      this.botError = errorMessage(error);
+      LinkLog.write('bot', '连接器 ' + action + ' ' + id + ' 失败: ' + this.botError);
+      this.notify();
+    }
   }
 
   /** 设置页：模型供应商 / 连接器 / 密钥名 / IM 状态（全部只读）。 */

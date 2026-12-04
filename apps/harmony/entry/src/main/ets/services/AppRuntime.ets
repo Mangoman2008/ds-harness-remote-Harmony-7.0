@@ -849,6 +849,12 @@ export class AppRuntime {
   botError: string = '';
   botHasMore: boolean = false;
   private botCursor: Record<string, Object> | null = null;
+  /**
+   * 还没被主机回显的本地行，按目标（bot/room id）保存。
+   * 主机 send 是「排队」语义：消息可能几分钟后才出现在会话里，
+   * 这期间退出再进来，本地那条不能丢（丢了就像“发出去不见了”）。
+   */
+  private botPendingEcho: Record<string, BotRow[]> = {};
   /** 空段自动往回翻的次数上限（防死循环）。 */
   private botAutoBack: number = 0;
   /** 是否用「加载更早」翻过历史：翻过之后轮询不能再整页替换、清游标。 */
@@ -921,6 +927,7 @@ export class AppRuntime {
     try {
       await this.refreshBotTeam();
       await this.loadBotPage(false);
+      this.restorePendingEcho();
       this.startBotPolling();
       LinkLog.write('bot', '打开完成 rows=' + this.botRows.length
         + ' running=' + (this.botRunning ? '1' : '0'));
@@ -1271,6 +1278,7 @@ export class AppRuntime {
       localRow.text = body;
       localRow.time = Date.now();
       this.botRows = this.botRows.concat([localRow]);
+      this.rememberPendingEcho(localRow);
       LinkLog.write('bot', '本地回显 +1 文本=' + AppRuntime.textBrief(body)
         + ' 列表=' + this.botRows.length);
       this.notify();
@@ -1475,6 +1483,45 @@ export class AppRuntime {
     } catch (error) {
       this.botError = errorMessage(error);
       this.notify();
+    }
+  }
+
+  /** 记下一条本地行，等主机回显后再删。 */
+  private rememberPendingEcho(row: BotRow): void {
+    if (this.botTargetId.length === 0) {
+      return;
+    }
+    const key: string = this.botTargetKind + ':' + this.botTargetId;
+    const list: BotRow[] = this.botPendingEcho[key] !== undefined ? this.botPendingEcho[key] : [];
+    const next: BotRow[] = list.filter((one: BotRow) => one.id !== row.id);
+    next.push(row);
+    const cutoff: number = Date.now() - 10 * 60 * 1000;
+    this.botPendingEcho[key] = next.filter((one: BotRow) => one.time >= cutoff).slice(-20);
+  }
+
+  /** 进入会话后，把上次没回显的行补回来（已在列表里的跳过）。 */
+  private restorePendingEcho(): void {
+    if (this.botTargetId.length === 0) {
+      return;
+    }
+    const key: string = this.botTargetKind + ':' + this.botTargetId;
+    const list: BotRow[] | undefined = this.botPendingEcho[key];
+    if (list === undefined || list.length === 0) {
+      return;
+    }
+    const known: Set<string> = new Set<string>();
+    for (const row of this.botRows) {
+      known.add(row.id);
+    }
+    const restore: BotRow[] = [];
+    for (const row of list) {
+      if (!known.has(row.id)) {
+        restore.push(row);
+      }
+    }
+    if (restore.length > 0) {
+      this.botRows = this.botRows.concat(restore);
+      LinkLog.write('bot', '恢复未回显行 ' + restore.length + ' 条');
     }
   }
 

@@ -14081,27 +14081,37 @@ struct Index {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-      } else if (item.text.length > 0) {
+      } else if (item.toolState === 'running' && item.text.length > 0) {
+        // 跑着的时候：两行、快速跑马灯 —— 就是「机器正在疯狂干活」的那个观感
         Column({ space: 1 }) {
           Text(this.toolFirstLine(item))
             .fontSize(this.fs(10))
-            .fontColor(this.pal().text3)
+            .fontColor('#22D3EE')
             .fontFamily('monospace')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.MARQUEE })
-            .marqueeOptions({ start: true, step: 2, fromStart: true, delay: 600 })
+            .marqueeOptions({ start: true, step: 8, fromStart: true, delay: 0 })
             .width('100%')
           Text(this.toolSecondLine(item))
             .fontSize(this.fs(10))
-            .fontColor(item.toolState === 'failed' ? '#F85749' : this.pal().text2)
+            .fontColor(this.pal().text2)
             .fontFamily('monospace')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.MARQUEE })
-            .marqueeOptions({ start: true, step: 2, fromStart: true, delay: 600 })
+            .marqueeOptions({ start: true, step: 6, fromStart: true, delay: 0 })
             .width('100%')
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
+      } else if (item.text.length > 0) {
+        // 跑完就收成一行、不再滚动（只留结果最后一行）
+        Text(item.toolState === 'failed' ? item.text.split('\n')[0] : this.toolSecondLine(item))
+          .fontSize(this.fs(10))
+          .fontColor(item.toolState === 'failed' ? '#F85749' : this.pal().text3)
+          .fontFamily('monospace')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       } else {
         Blank()
       }

@@ -13725,29 +13725,59 @@ struct Index {
     this.thinkingRain = ['', ''];
   }
 
-  /** 生成两行雨：大部分是随机符号，少量位置按真实思考文本滚动填充。 */
+  /**
+   * 生成两行「解码中」的字符：内容就是真实思考文本（最后两行，各取尾部），
+   * 只有一部分位置在当前帧被临时替换成随机字符 —— 看起来像字符在不断被解码定下来，
+   * 但读到的是真实内容，不是乱码。
+   */
   private refreshThinkingRain(): void {
-    const GLYPHS: string = '01ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎ';
-    const width: number = this.isLandscape ? 72 : 40;
-    const source: string = this.currentThinkingText();
-    this.rainTick = (this.rainTick + 3) % Math.max(1, source.length);
+    const NOISE: string = '0123456789ABCDEF<>/\\|_-=+*#%&';
+    const width: number = this.isLandscape ? 72 : 38;
+    this.rainTick = this.rainTick + 1;
     const lines: string[] = ['', ''];
     for (let row = 0; row < 2; row++) {
-      let line: string = '';
-      for (let i = 0; i < width; i++) {
-        // 每行约 1/6 的位置显示真实文本（随时间往后挪），其余是随机符号
-        const useReal: boolean = source.length > 0 && (i + this.rainTick + row * 7) % 6 === 0;
-        if (useReal) {
-          const index: number = (this.rainTick + i + row * 11) % source.length;
-          line += source.charAt(index);
+      const source: string = this.thinkingLineOf(row);
+      if (source.length === 0) {
+        lines[row] = '';
+        continue;
+      }
+      // 只取尾部，保证看到的是最新的思考内容
+      const tail: string = source.length > width ? source.substring(source.length - width) : source;
+      let out: string = '';
+      for (let i = 0; i < tail.length; i++) {
+        const ch: string = tail.charAt(i);
+        // 约 1/4 的字符这一帧还在「乱码」状态，随 tick 往后挪，形成解码波
+        const scrambling: boolean = ch !== ' ' && (i + this.rainTick + row * 3) % 4 === 0;
+        if (scrambling) {
+          out += NOISE.charAt(Math.floor(Math.random() * NOISE.length));
         } else {
-          const pick: number = Math.floor(Math.random() * GLYPHS.length);
-          line += GLYPHS.charAt(pick);
+          out += ch;
         }
       }
-      lines[row] = line;
+      lines[row] = out;
     }
     this.thinkingRain = lines;
+  }
+
+  /** 取真实思考文本的倒数第 row+1 行（1 = 最后一行），压成单行并截尾。 */
+  private thinkingLineOf(row: number): string {
+    const text: string = this.currentThinkingText();
+    if (text.length === 0) {
+      return '';
+    }
+    const parts: string[] = text.split('\n');
+    let seen: number = 0;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const line: string = parts[i].trim();
+      if (line.length === 0) {
+        continue;
+      }
+      if (seen === row) {
+        return line;
+      }
+      seen += 1;
+    }
+    return '';
   }
 
   /** 当前正在流式输出的那条助手消息的思考文本（没有就给空）。 */

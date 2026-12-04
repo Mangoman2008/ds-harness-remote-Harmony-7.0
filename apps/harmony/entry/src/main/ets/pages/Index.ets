@@ -10034,12 +10034,36 @@ struct Index {
               .onClick(() => {
                 this.toggleReasoning(item);
               })
-              Text(item.reasoning)
-                .fontSize(this.fs(12))
-                .fontColor(this.pal().text2)
-                .maxLines(this.reasoningOpen(item) ? 400 : 2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .textAlign(TextAlign.Start)
+              if (item.streaming && item.text.length === 0 && item.reasoning.length > 0) {
+                // 正在思考、还没出正文：最后两行快速跑马灯（「脑子在飞转」的观感）
+                Column({ space: 1 }) {
+                  Text(this.reasonLine(item.reasoning, 1))
+                    .fontSize(this.fs(11))
+                    .fontColor('#22D3EE')
+                    .fontFamily('monospace')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.MARQUEE })
+                    .marqueeOptions({ start: true, step: 10, fromStart: true, delay: 0 })
+                    .width('100%')
+                  Text(this.reasonLine(item.reasoning, 2))
+                    .fontSize(this.fs(11))
+                    .fontColor(this.pal().text2)
+                    .fontFamily('monospace')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.MARQUEE })
+                    .marqueeOptions({ start: true, step: 8, fromStart: true, delay: 0 })
+                    .width('100%')
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+              } else {
+                Text(item.reasoning)
+                  .fontSize(this.fs(12))
+                  .fontColor(this.pal().text2)
+                  .maxLines(this.reasoningOpen(item) ? 400 : 2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .textAlign(TextAlign.Start)
+              }
             }
             .width('100%')
             .padding({ left: 8, right: 8, top: 6, bottom: 6 })
@@ -12395,6 +12419,23 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 思考文本的倒数第 n 行（1 = 最后一行），只留尾部，给跑马灯用。 */
+  private reasonLine(text: string, n: number): string {
+    const lines: string[] = text.split('\n');
+    let seen: number = 0;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line: string = lines[i].trim();
+      if (line.length === 0) {
+        continue;
+      }
+      seen += 1;
+      if (seen === n) {
+        return this.tailText(line, 140);
+      }
+    }
+    return '';
   }
 
   /** 工具行第一行：bash 取命令本身，其它取首行。 */

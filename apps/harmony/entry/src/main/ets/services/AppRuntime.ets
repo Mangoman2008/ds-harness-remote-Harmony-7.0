@@ -387,6 +387,10 @@ export class AppRuntime {
   /** 文件浏览：当前目录路径与条目。 */
   browsePath: string = '';
   directoryEntries: DirectoryEntry[] = [];
+  /** 当前浏览目录的绝对路径（主机 directoryPicker/list 返回；拿不到就是空串）。 */
+  browseAbsPath: string = '';
+  /** 主机是否声明可在浏览目录下新建子目录（directoryPicker/list 的 canCreateDirectory）。 */
+  canCreateDirectory: boolean = false;
   /** Host 上的工作区列表。 */
   workspaces: HarnessWorkspace[] = [];
   /** 新建会话时使用的工作区；空表示沿用当前会话的 cwd。 */
@@ -444,8 +448,14 @@ export class AppRuntime {
   deviceAliases: Record<string, string> = {};
   /** Theme preference: 0 = follow system, 1 = light, 2 = dark. */
   themeMode: number = 0;
-  /** 主题着色：0 默认 · 1 深海 · 2 森林 · 3 暖沙 · 4 玫紫 */
+  /** 主题着色（配色预设）：0 默认 · 1 深海 · 2 森林 · 3 暖沙 · 4 玫紫 · 5 靛蓝 · 6 石墨 · 7 青瓷 · 8 琥珀 · 9 樱粉 */
   themeTint: number = 0;
+  /** 设备列表是否隐藏离线主机（对齐上游 0.6.9，本机持久化）。 */
+  hideOfflineHosts: boolean = false;
+  /** 聊天排版：字号档位 0 小 / 1 标准 / 2 大。 */
+  chatFontStep: number = 1;
+  /** 聊天排版：行距档位 0 紧凑 / 1 标准 / 2 宽松。 */
+  chatLeadingStep: number = 1;
   /** 桌宠（鲸娘）开关。 */
   petEnabled: boolean = true;
   /** 当前连接的 Gateway（终端等功能要用它开流）。 */
@@ -576,6 +586,48 @@ export class AppRuntime {
     this.notify();
   }
 
+  setHideOfflineHosts(hidden: boolean): void {
+    this.hideOfflineHosts = hidden;
+    this.store.saveHideOffline(hidden);
+    this.notify();
+  }
+
+  /** 聊天字号：0 小（0.9×）/ 1 标准 / 2 大（1.15×）。 */
+  setChatFontStep(step: number): void {
+    const next: number = step < 0 ? 0 : (step > 2 ? 2 : step);
+    this.chatFontStep = next;
+    this.store.saveChatFontStep(next);
+    this.notify();
+  }
+
+  chatFontScale(): number {
+    if (this.chatFontStep === 0) {
+      return 0.9;
+    }
+    if (this.chatFontStep === 2) {
+      return 1.15;
+    }
+    return 1;
+  }
+
+  /** 聊天行距：0 紧凑（1.35）/ 1 标准（1.5）/ 2 宽松（1.7）。 */
+  setChatLeadingStep(step: number): void {
+    const next: number = step < 0 ? 0 : (step > 2 ? 2 : step);
+    this.chatLeadingStep = next;
+    this.store.saveChatLeadingStep(next);
+    this.notify();
+  }
+
+  chatLineHeightFactor(): number {
+    if (this.chatLeadingStep === 0) {
+      return 1.35;
+    }
+    if (this.chatLeadingStep === 2) {
+      return 1.7;
+    }
+    return 1.5;
+  }
+
   setThemeMode(mode: number): void {
     this.themeMode = mode;
     const saving: Promise<void> = this.store.saveThemeMode(mode);
@@ -703,6 +755,9 @@ export class AppRuntime {
       this.deviceAliases = this.store.loadDeviceAliases();
       this.themeMode = this.store.loadThemeMode();
       this.themeTint = this.store.loadThemeTint();
+      this.hideOfflineHosts = this.store.loadHideOffline();
+      this.chatFontStep = this.store.loadChatFontStep();
+      this.chatLeadingStep = this.store.loadChatLeadingStep();
       this.petEnabled = this.store.loadPet();
     this.homeMascotEnabled = this.store.loadHomeMascot();
     this.homeMascotImage = this.store.loadHomeMascotImage();
@@ -3544,6 +3599,8 @@ export class AppRuntime {
     this.browseScope = '';
     this.browseScopeName = '';
     this.browsePath = '';
+    this.browseAbsPath = '';
+    this.canCreateDirectory = false;
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {
       return;
@@ -3576,29 +3633,131 @@ export class AppRuntime {
    * 老路径（绝对路径、没有作用域）失败时退回 directoryPicker/list（只能列目录）。
    */
   async browseDirectory(path: string): Promise<void> {
+    await this.browseDirectoryResult(path);
+  }
+
+  /**
+   * 跳到指定目录；返回是否成功（工作区浮层的路径输入框据此 toast 失败）。
+   * 先走 workspaceFiles/list（带文件与相对路径），失败再退 directoryPicker/list（绝对路径）。
+   */
+  async browseDirectoryResult(path: string): Promise<boolean> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined || path.length === 0) {
-      return;
+      return false;
     }
     const scope: string = this.browseScope.length > 0 ? this.browseScope : this.currentSessionId;
     try {
       const listing: DirectoryListing = await harness.listWorkspaceFiles(path, scope);
       this.directoryEntries = listing.entries;
       this.directoryTruncated = listing.truncated;
-      this.browsePath = path;
+      this.browsePath = listing.path.length > 0 ? listing.path : path;
+      this.browseAbsPath = listing.path.startsWith('/') ? listing.path : '';
       this.notify();
-      return;
+      return true;
     } catch (error) {
       logWarn('workspaceFiles/list failed, falling back to directoryPicker');
     }
     try {
-      this.directoryEntries = await harness.listDirectory(path);
+      const listing: DirectoryListing = await harness.listDirectory(path);
+      this.directoryEntries = listing.entries;
       this.directoryTruncated = false;
-      this.browsePath = path;
+      this.browsePath = listing.path.length > 0 ? listing.path : path;
+      this.browseAbsPath = listing.path;
+      this.canCreateDirectory = listing.canCreateDirectory;
       this.notify();
+      return true;
     } catch (error) {
       this.errorMsg = errorMessage(error);
       this.notify();
+      return false;
+    }
+  }
+
+  /** 当前浏览目录的绝对路径（相对路径用会话 cwd 拼；拼不出来就空串）。 */
+  absoluteBrowsePath(): string {
+    if (this.browseAbsPath.length > 0) {
+      return this.browseAbsPath;
+    }
+    const current: string = this.browsePath;
+    if (current.startsWith('/')) {
+      return current;
+    }
+    const cwd: string = this.browseScopeCwd();
+    if (cwd.length === 0) {
+      return '';
+    }
+    if (current.length === 0 || current === '.') {
+      return cwd;
+    }
+    return cwd.endsWith('/') ? cwd + current : cwd + '/' + current;
+  }
+
+  /** 浏览作用域对应会话的工作区根目录。 */
+  private browseScopeCwd(): string {
+    const scopeId: string = this.browseScope.length > 0 ? this.browseScope : this.currentSessionId;
+    for (const session of this.sessions) {
+      if (session.sessionId === scopeId && session.cwd.length > 0) {
+        return session.cwd;
+      }
+    }
+    return this.lastSessionCwd;
+  }
+
+  /**
+   * 探测主机能不能在浏览目录下新建子目录（directoryPicker/list 的 canCreateDirectory）。
+   * 老 Host 没有这个字段 → false，界面禁用「新建文件夹」并写明「主机不支持」。
+   */
+  async probeCreateDirectorySupport(): Promise<void> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    if (harness === undefined) {
+      this.canCreateDirectory = false;
+      this.notify();
+      return;
+    }
+    const parent: string = this.absoluteBrowsePath();
+    try {
+      const listing: DirectoryListing = await harness.listDirectory(parent.length > 0 ? parent : '.');
+      this.canCreateDirectory = listing.canCreateDirectory && listing.path.length > 0;
+    } catch (error) {
+      this.canCreateDirectory = false;
+    }
+    this.notify();
+  }
+
+  /**
+   * 在浏览目录下新建文件夹。
+   * 成功返回新建目录的绝对路径（空串表示失败）；失败时把原因写进 errorMsg 交给界面 toast。
+   */
+  async createBrowseDirectory(name: string): Promise<string> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const folder: string = name.trim();
+    if (harness === undefined) {
+      this.errorMsg = '尚未连接主机';
+      this.notify();
+      return '';
+    }
+    if (folder.length === 0) {
+      return '';
+    }
+    const parent: string = this.absoluteBrowsePath();
+    if (parent.length === 0) {
+      this.errorMsg = '无法确定当前目录的绝对路径';
+      this.notify();
+      return '';
+    }
+    try {
+      const created: string = await harness.createDirectory(parent, folder);
+      if (created.length === 0) {
+        this.errorMsg = '主机没有返回新目录路径';
+        this.notify();
+        return '';
+      }
+      await this.browseDirectoryResult(created);
+      return created;
+    } catch (error) {
+      this.errorMsg = errorMessage(error);
+      this.notify();
+      return '';
     }
   }
 

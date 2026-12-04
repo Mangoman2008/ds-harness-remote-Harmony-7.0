@@ -18,7 +18,7 @@ import { BotCatalogRow } from '../net/BotCatalog';
 import { BotApprovalRow, BotCardRow, BotNotice, BotQuestionRow, BotRow, BotSecretRow, BotViewAction,
   BotViewRow, botRowKey } from '../net/BotApi';
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
-import { applyTint, darkPalette, lightPalette, Palette } from '../services/Theme';
+import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, KitButton, EmptyState } from './ChatKit';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
@@ -73,6 +73,12 @@ struct Index {
   @State uiPetEnabled: boolean = true;
   @State uiHomeMascot: boolean = true;
   @State uiThemeTint: number = 0;
+  /** 设备列表「隐藏离线」开关（持久化在 runtime）。 */
+  @State uiHideOffline: boolean = false;
+  /** 聊天排版镜像：字号档位 0 小 / 1 标准 / 2 大。 */
+  @State uiChatFontStep: number = 1;
+  /** 聊天排版镜像：行距档位 0 紧凑 / 1 标准 / 2 宽松。 */
+  @State uiChatLeadingStep: number = 1;
   @State uiCompactHistory: boolean = false;
   @State uiSecretMask: boolean = false;
   @State uiNotifications: boolean = true;
@@ -129,8 +135,10 @@ struct Index {
   @State linkDetailOpen: boolean = false;
   /** 已手动「看原文」的气泡（打码的敏感内容点一下就能展开）。 */
   @State revealedSecrets: string[] = [];
-  /** 主题色选择面板。 */
+  /** 配色选择面板（10 套预设）。 */
   @State tintPickerOpen: boolean = false;
+  /** 聊天排版面板（字号 + 行距两组预设）。 */
+  @State typographyOpen: boolean = false;
   /** 当前滚动位置对应的轮次（1 起），轮次导航胶囊显示用。 */
   @State turnPosition: number = 1;
   /** 定时任务面板。 */
@@ -286,6 +294,8 @@ struct Index {
   @State inSessionQuery: string = '';
   /** 被手工展开的长消息（item.id）。 */
   @State expandedMessages: string[] = [];
+  /** 被折叠的「上下文移交」卡片（默认展开，点一下收起）。 */
+  @State handoffCollapsed: string[] = [];
   @State workspacePathInput: string = '';
   @State workspaceNameDraft: string = '';
   @State promptDraftInput: string = '';
@@ -307,6 +317,15 @@ struct Index {
   @State showBrowser: boolean = false;
   @State browsePath: string = '';
   @State directoryEntries: DirectoryEntry[] = [];
+  /** 工作区浏览浮层顶部的可编辑路径。 */
+  @State browsePathInput: string = '';
+  /** 路径框正在编辑：这时别用主机回传的路径覆盖用户输入。 */
+  @State browsePathInputFocused: boolean = false;
+  /** 新建文件夹：内联输入框开关 + 文件夹名草稿。 */
+  @State folderCreateOpen: boolean = false;
+  @State folderNameInput: string = '';
+  /** 主机是否支持新建文件夹（directoryPicker/list 的 canCreateDirectory）。 */
+  @State canCreateDirUi: boolean = false;
   /** 工作区改名。 */
   @State editingWorkspaceId: string = '';
   @State workspaceTitleInput: string = '';
@@ -410,6 +429,11 @@ struct Index {
   /** 有待确认交互时每 15 秒跳一次，用来刷新卡片上的「已等待 N 分钟」。 */
   private waitTimer: number = -1;
   @State private waitTick: number = 0;
+  /** 发送时刻：3 秒内「停止」置灰，避免刚发出就误触把这一轮停掉。 */
+  @State lastSendAt: number = 0;
+  /** 停止保护期的 0.5 秒驱动（只为了让置灰状态自己恢复）。 */
+  @State stopGuardTick: number = 0;
+  private stopGuardTimer: number = -1;
   /** 一键自检的结果行（空表示还没跑过）。 */
   @State private selfCheckLines: string[] = [];
   private dockLightHideTimer: number = -1;
@@ -578,6 +602,10 @@ struct Index {
       clearInterval(this.previewStallTimer);
       this.previewStallTimer = -1;
     }
+    if (this.stopGuardTimer >= 0) {
+      clearInterval(this.stopGuardTimer);
+      this.stopGuardTimer = -1;
+    }
     this.stopReconnectTick();
     this.stopPetAnimation();
     if (this.maidTimer >= 0) {
@@ -656,6 +684,10 @@ struct Index {
     }
     if (this.tintPickerOpen) {
       this.tintPickerOpen = false;
+      return true;
+    }
+    if (this.typographyOpen) {
+      this.typographyOpen = false;
       return true;
     }
     if (this.linkDetailOpen) {
@@ -885,6 +917,10 @@ struct Index {
     this.uiPetEnabled = this.runtime.petEnabled;
     this.uiHomeMascot = this.runtime.homeMascotEnabled;
     this.uiThemeTint = this.runtime.themeTint;
+    this.uiHideOffline = this.runtime.hideOfflineHosts;
+    this.uiChatFontStep = this.runtime.chatFontStep;
+    this.uiChatLeadingStep = this.runtime.chatLeadingStep;
+    this.canCreateDirUi = this.runtime.canCreateDirectory;
     this.uiCompactHistory = this.runtime.compactHistory;
     this.uiSecretMask = this.runtime.secretMask;
     this.uiNotifications = this.runtime.notificationsEnabled;
@@ -959,6 +995,9 @@ struct Index {
     this.workspaces = this.runtime.workspaces;
     this.selectedWorkspaceId = this.runtime.selectedWorkspaceId;
     this.browsePath = this.runtime.browsePath;
+    if (!this.browsePathInputFocused) {
+      this.browsePathInput = this.runtime.browsePath;
+    }
     this.directoryEntries = this.runtime.directoryEntries;
     if (this.sessionSearchActive) {
       const found: HarnessRemoteSession[] | undefined = this.runtime.searchResults;
@@ -1416,6 +1455,7 @@ struct Index {
     LinkLog.write('img', '发送 ' + parts.length + ' 张：'
       + parts.map((part: PromptImagePart) => Math.round(part.base64.length / 1024) + 'KB').join(','));
     this.runtime.sendPrompt(text, parts, files, fileNames);
+    this.markSendJustNow();
     // 发送后输入框会从多行缩回单行、坞跟着变矮。必须等这一帧布局落定再滚，
     // 否则滚动是按旧高度算的，收回去之后新消息就矮到坞后面去了。
     this.stickToBottom = true;
@@ -1559,6 +1599,7 @@ struct Index {
           this.collabMsg = '';
           this.imageMenuOpen = false;
           this.botImageMenuOpen = false;
+          this.markSendJustNow();
           this.runtime.sendBotMessage('', [picked]).then(() => {
             this.scheduleBotScrollToEnd();
             promptAction.showToast({ message: this.tr('已从其它设备取到图片并发出') });
@@ -2191,6 +2232,123 @@ struct Index {
   }
 
   /**
+   * 聊天正文字号：在全局「文字大小」之上再乘一道「聊天排版」的字号预设。
+   * 刻意读 uiChatFontStep（@State）而不是 runtime 字段：这样改档位时，
+   * 读到这里的所有 Text 都会被 ArkUI 记为依赖，聊天区立即重排。
+   */
+  private chatFs(base: number): number {
+    const step: number = this.uiChatFontStep;
+    const font: number = step === 0 ? 0.9 : (step === 2 ? 1.15 : 1);
+    const scaled: number = base * this.textScaleValue * font;
+    return Math.round(scaled * 10) / 10;
+  }
+
+  /** 聊天正文行高：字号 × 行距预设（紧凑 1.35 / 标准 1.5 / 宽松 1.7）。 */
+  private chatLineHeight(size: number): number {
+    const step: number = this.uiChatLeadingStep;
+    const factor: number = step === 0 ? 1.35 : (step === 2 ? 1.7 : 1.5);
+    return Math.round(size * factor * 10) / 10;
+  }
+
+  /** 聊天排版当前档位（设置行右侧的说明文字）。 */
+  private chatTypographyLabel(): string {
+    const font: string = this.uiChatFontStep === 0 ? this.tr('小')
+      : (this.uiChatFontStep === 2 ? this.tr('大') : this.tr('标准'));
+    const leading: string = this.uiChatLeadingStep === 0 ? this.tr('紧凑')
+      : (this.uiChatLeadingStep === 2 ? this.tr('宽松') : this.tr('标准'));
+    return font + ' · ' + leading;
+  }
+
+  /** 刚发出一条消息：3 秒内把「停止」置灰，避免手滑把这一轮直接停掉。 */
+  private markSendJustNow(): void {
+    this.lastSendAt = Date.now();
+    this.stopGuardTick = this.stopGuardTick + 1;
+    if (this.stopGuardTimer < 0) {
+      this.stopGuardTimer = setInterval(() => {
+        this.stopGuardTick = this.stopGuardTick + 1;
+        if (!this.stopGuardActive() && this.stopGuardTimer >= 0) {
+          clearInterval(this.stopGuardTimer);
+          this.stopGuardTimer = -1;
+        }
+      }, 500);
+    }
+  }
+
+  /** 是否还在「刚发出」的保护期里（读 stopGuardTick 让节点跟着定时器重算）。 */
+  private stopGuardActive(): boolean {
+    return this.lastSendAt > 0 && this.stopGuardTick >= 0
+      && Date.now() - this.lastSendAt < 3000;
+  }
+
+  private stopGuardToast(): void {
+    promptAction.showToast({ message: this.tr('刚发出，稍等再停') });
+  }
+
+  /** 设备列表实际要画的主机：开了「隐藏离线」就只留在线主机。 */
+  private visibleDevices(): RemoteHostDevice[] {
+    const all: RemoteHostDevice[] = this.devices;
+    if (!this.uiHideOffline) {
+      return all;
+    }
+    const out: RemoteHostDevice[] = [];
+    for (const device of all) {
+      if (device.online) {
+        out.push(device);
+      }
+    }
+    return out;
+  }
+
+  /** 工作区浏览：跳到路径框里手输的目录（回车/「前往」都走这里）。 */
+  private browseToTypedPath(): void {
+    const path: string = this.browsePathInput.trim();
+    if (path.length === 0) {
+      return;
+    }
+    this.browsePathInputFocused = false;
+    this.runtime.browseDirectoryResult(path).then((ok: boolean) => {
+      if (!ok) {
+        const why: string = this.runtime.errorMsg.length > 0 ? '：' + this.runtime.errorMsg : '';
+        promptAction.showToast({ message: this.tr('无法打开这个路径') + why });
+        return;
+      }
+      this.browsePathInput = this.runtime.browsePath;
+      this.runtime.probeCreateDirectorySupport();
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.tr('无法打开这个路径') + '：' + error.message });
+    });
+  }
+
+  /** 工作区浏览：在当前目录下新建文件夹（主机没这个 RPC 时按钮禁用，不假装成功）。 */
+  private createFolderHere(): void {
+    const name: string = this.folderNameInput.trim();
+    if (name.length === 0) {
+      promptAction.showToast({ message: this.tr('文件夹名') });
+      return;
+    }
+    this.runtime.createBrowseDirectory(name).then((created: string) => {
+      if (created.length === 0) {
+        const why: string = this.runtime.errorMsg.length > 0 ? this.runtime.errorMsg : this.tr('主机不支持新建文件夹');
+        this.canCreateDirUi = this.runtime.canCreateDirectory;
+        promptAction.showToast({ message: this.tr('创建失败：') + why });
+        return;
+      }
+      this.folderCreateOpen = false;
+      this.folderNameInput = '';
+      this.browsePathInput = created;
+      promptAction.showToast({ message: this.tr('已创建') });
+    }).catch((error: Error) => {
+      promptAction.showToast({ message: this.tr('创建失败：') + error.message });
+    });
+  }
+
+  private setHideOffline(next: boolean): void {
+    this.tapHaptic();
+    this.uiHideOffline = next;
+    this.runtime.setHideOfflineHosts(next);
+  }
+
+  /**
    * 一条消息要显示的图片：本地刚发的直接在 item.images 里；
    * 历史的只有 attachmentId，从运行时缓存里取（拉不到就是空，不占位）。
    */
@@ -2210,6 +2368,81 @@ struct Index {
       return;
     }
     this.heartbeatExpanded = this.heartbeatExpanded.concat([item.id]);
+  }
+
+  /** 跨智能体移交消息的解析缓存：一条长信封没必要每帧都重新切一遍。 */
+  private handoffCache: Map<string, HandoffInfo | undefined> = new Map<string, HandoffInfo | undefined>();
+
+  private handoffInfoOf(item: ChatItem): HandoffInfo | undefined {
+    if (item.kind !== 'user') {
+      return undefined;
+    }
+    if (this.handoffCache.has(item.id)) {
+      return this.handoffCache.get(item.id);
+    }
+    const parsed: HandoffInfo | undefined = parseHandoffMessage(item.text);
+    if (this.handoffCache.size > 400) {
+      this.handoffCache.clear();
+    }
+    this.handoffCache.set(item.id, parsed);
+    return parsed;
+  }
+
+  private hasHandoff(item: ChatItem): boolean {
+    return this.handoffInfoOf(item) !== undefined;
+  }
+
+  /** 交接卡片默认展开（对齐上游 0.6.9）：折叠集合里没有这条就是展开。 */
+  private handoffOpen(item: ChatItem): boolean {
+    return !this.handoffCollapsed.includes(item.id);
+  }
+
+  private toggleHandoff(item: ChatItem): void {
+    if (this.handoffOpen(item)) {
+      this.handoffCollapsed = this.handoffCollapsed.concat([item.id]);
+      return;
+    }
+    this.handoffCollapsed = this.handoffCollapsed.filter((id: string) => id !== item.id);
+  }
+
+  private handoffTitle(item: ChatItem): string {
+    const info: HandoffInfo | undefined = this.handoffInfoOf(item);
+    if (info === undefined) {
+      return '';
+    }
+    const from: string = info.sourceBackend;
+    const to: string = info.targetBackend;
+    return this.tr('上下文移交') + ' · ' + from + ' → ' + to;
+  }
+
+  private handoffStats(item: ChatItem): string {
+    const info: HandoffInfo | undefined = this.handoffInfoOf(item);
+    if (info === undefined) {
+      return '';
+    }
+    let text: string = '' + info.turns + this.tr(' 轮对话');
+    if (info.files > 0) {
+      text = text + ' · ' + info.files + this.tr(' 个改动文件');
+    }
+    return text;
+  }
+
+  private handoffPreset(item: ChatItem): string {
+    const info: HandoffInfo | undefined = this.handoffInfoOf(item);
+    if (info === undefined || info.preset === 'custom') {
+      return '';
+    }
+    return info.preset === 'review' ? this.tr('代码审核') : this.tr('继续开发');
+  }
+
+  private handoffBody(item: ChatItem): string {
+    const info: HandoffInfo | undefined = this.handoffInfoOf(item);
+    return info === undefined ? '' : info.contextBody;
+  }
+
+  private handoffInstruction(item: ChatItem): string {
+    const info: HandoffInfo | undefined = this.handoffInfoOf(item);
+    return info === undefined ? '' : info.instruction;
   }
 
   /**
@@ -2515,6 +2748,7 @@ struct Index {
   private petOverlayAllowed(): boolean {
     return !this.showSettings && !this.showSessionPanel && !this.previewActive
       && !this.messageActionsOpen && !this.drawerOpenFlag() && !this.tintPickerOpen
+      && !this.typographyOpen
       && !this.diagnosticsOpen && !this.filePreviewOpen && !this.inSessionSearchOpen
       && !this.choiceOpen && !this.promptPanelOpen;
   }
@@ -2708,20 +2942,7 @@ struct Index {
   }
 
   private themeTintLabel(): string {
-    const tint: number = this.uiThemeTint;
-    if (tint === 1) {
-      return this.tr('深海');
-    }
-    if (tint === 2) {
-      return this.tr('森林');
-    }
-    if (tint === 3) {
-      return this.tr('暖沙');
-    }
-    if (tint === 4) {
-      return this.tr('玫紫');
-    }
-    return this.tr('默认');
+    return this.tintName(this.uiThemeTint);
   }
 
   private transportBadgeColor(): string {
@@ -3469,6 +3690,9 @@ struct Index {
       if (this.tintPickerOpen) {
         this.TintPickerOverlay()
       }
+      if (this.typographyOpen) {
+        this.TypographyOverlay()
+      }
       if (this.pluginFormOpen) {
         this.PluginFormOverlay()
       }
@@ -4032,24 +4256,6 @@ struct Index {
                     }
                   });
                 })
-              this.SettingsRow(this.tr('主题色'), this.themeTintLabel(), false, () => {
-                AlertDialog.show({
-                  title: this.tr('主题色'),
-                  message: this.tr('换一套氛围色（背景/面板/表面），强调色保持不变'),
-                  autoCancel: true,
-                  primaryButton: {
-                    value: this.tr('取消'),
-                    action: () => {
-                    }
-                  },
-                  secondaryButton: {
-                    value: this.tr('选择'),
-                    action: () => {
-                      this.tintPickerOpen = true;
-                    }
-                  }
-                });
-              })
               this.SettingsRow(this.tr('精简历史'),
                 this.uiCompactHistory ? this.tr('开 · 历史工具输出转摘要') : this.tr('关 · 传完整历史'),
                 false, () => {
@@ -4150,6 +4356,12 @@ struct Index {
               })
               this.SettingsRow(this.tr('文字大小'), this.textScaleLabel(), false, () => {
                 this.openChoice('scale');
+              })
+              this.SettingsRow(this.tr('配色'), this.themeTintLabel(), false, () => {
+                this.tintPickerOpen = true;
+              })
+              this.SettingsRow(this.tr('聊天排版'), this.chatTypographyLabel(), false, () => {
+                this.typographyOpen = true;
               })
               this.SettingsRow(this.tr('语言'), this.languageLabel(), false, () => {
                 this.openChoice('language');
@@ -5162,7 +5374,7 @@ struct Index {
     .borderRadius(22)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
-    .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+    .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
     .shadow({ radius: 30, color: 'rgba(77,107,254,0.5)', offsetX: 0, offsetY: 10 })
   }
 
@@ -5515,7 +5727,7 @@ struct Index {
               .fontSize(12)
               .fontColor('#FFFFFF')
               .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-              .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+              .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
               .borderRadius(14)
               .onClick(() => {
                 const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -5584,7 +5796,7 @@ struct Index {
             .width(32)
             .height(3)
             .borderRadius(2)
-            .linearGradient({ angle: 90, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 90, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
         }
         .alignItems(HorizontalAlign.Center)
         // 按钮组浮在右上角，宽度不参与标题居中计算
@@ -5656,6 +5868,32 @@ struct Index {
       .padding({ top: 8 })
       .width('100%')
       .padding({ left: 20, right: 20, top: 16, bottom: 12 })
+      // 隐藏离线（对齐上游 0.6.9）：只列在线主机；状态持久化，下次打开还是这个选择
+      Row({ space: 8 }) {
+        Text(this.tr('隐藏离线'))
+          .fontSize(12)
+          .fontColor(this.uiHideOffline ? this.pal().accent : this.pal().text2)
+        Toggle({ type: ToggleType.Switch, isOn: this.uiHideOffline })
+          .selectedColor(this.pal().accent)
+          .onChange((isOn: boolean) => {
+            this.setHideOffline(isOn);
+          })
+        Blank()
+        if (this.uiHideOffline) {
+          Text(this.tr('显示全部'))
+            .fontSize(11)
+            .fontColor(this.pal().text2)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor(this.pal().chip)
+            .borderRadius(9)
+            .border({ width: 1, color: this.pal().border })
+            .onClick(() => {
+              this.setHideOffline(false);
+            })
+        }
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, bottom: 6 })
       if (this.busy) {
         Row({ space: 8 }) {
           LoadingProgress()
@@ -5742,7 +5980,7 @@ struct Index {
         .margin({ left: 20, right: 20, bottom: 8 })
       }
       List({ space: 12 }) {
-        ForEach(this.devices, (device: RemoteHostDevice) => {
+        ForEach(this.visibleDevices(), (device: RemoteHostDevice) => {
           ListItem() {
             this.DeviceCard(device)
           }
@@ -5750,11 +5988,44 @@ struct Index {
       }
       .width('100%')
       // 宽屏双列：一列会留出大片空白，两列更像桌面端的主机面板
-      .lanes(deviceColumns(this.breakpoint, this.devices.length))
+      .lanes(deviceColumns(this.breakpoint, this.visibleDevices().length))
       // 列表按内容高度（多台时滚动），剩下的空间交给下面的小人居中，别让她贴底
       .constraintSize({ maxHeight: 560 })
       .padding({ left: 20, right: 20, top: 8, bottom: 12 })
       .scrollBar(BarState.Off)
+
+      if (this.devices.length > 0 && this.onlineDeviceCount() === 0 && this.uiHideOffline && !this.busy) {
+        // 开了「隐藏离线」但一台在线的都没有：说清楚为什么列表是空的，并给一键还原
+        Column({ space: 10 }) {
+          Text('🌙')
+            .fontSize(24)
+          Text(this.tr('没有在线的主机'))
+            .fontSize(this.fs(14))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal().text)
+          Text(this.tr('在线主机才会出现在这里'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .textAlign(TextAlign.Center)
+            .maxLines(2)
+          Text(this.tr('显示全部'))
+            .fontSize(this.fs(12))
+            .fontColor('#FFFFFF')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
+            .borderRadius(10)
+            .onClick(() => {
+              this.setHideOffline(false);
+            })
+        }
+        .width('100%')
+        .padding({ left: 24, right: 24, top: 18, bottom: 18 })
+        .margin({ left: 20, right: 20, top: 8 })
+        .backgroundColor(this.pal().card)
+        .borderRadius(16)
+        .border({ width: 1, color: this.pal().border })
+        .alignItems(HorizontalAlign.Center)
+      }
 
       // 一级入口：Bot 团队（与主机卡并列，用 info 色区分，整卡可点）
       Row({ space: 12 }) {
@@ -5835,7 +6106,7 @@ struct Index {
               .fontSize(this.fs(12))
               .fontColor('#FFFFFF')
               .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-              .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+              .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
               .borderRadius(10)
               .onClick(() => {
                 this.runtime.refreshDevices();
@@ -6047,7 +6318,7 @@ struct Index {
             .fontSize(12)
             .fontColor('#FFFFFF')
             .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-            .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .borderRadius(14)
             .onClick(() => {
               this.confirmRename();
@@ -6069,7 +6340,7 @@ struct Index {
             .fontSize(14)
             .fontColor('#FFFFFF')
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .borderRadius(20)
             .shadow({ radius: 10, color: 'rgba(77,107,254,0.30)', offsetX: 0, offsetY: 3 })
             .onClick(() => {
@@ -6231,7 +6502,7 @@ struct Index {
               .fontColor(this.pal().text)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: 130 })
+              .constraintSize({ maxWidth: this.headerTitleCap() })
             if (!this.compactHeader()) {
               Text(this.tr('切换'))
                 .fontSize(this.fs(10))
@@ -6495,7 +6766,7 @@ struct Index {
                   .fontSize(13)
                   .padding({ left: 24, right: 24 })
                   .backgroundColor(Color.Transparent)
-                  .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+                  .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
                   .fontColor('#FFFFFF')
                   .borderRadius(17)
                   .enabled(!this.busy)
@@ -6570,6 +6841,8 @@ struct Index {
             .alignItems(HorizontalAlign.Center)
           }
         }, (item: ChatItem) => `${item.id}#${item.rev}#${this.languageMode}#${this.textScaleValue}`
+          // 聊天排版（字号/行距）进 key：不然改完预设，列表项被复用、字号看着没变
+          + `#f${this.uiChatFontStep}l${this.uiChatLeadingStep}`
           + (item.kind === 'user' ? `#up${this.userMsgPage[item.id] === undefined ? 0 : this.userMsgPage[item.id]}` : '')
           + (this.isPendingInteraction(item) ? `#t${this.waitTick}` : ''))
       }
@@ -6960,7 +7233,12 @@ struct Index {
       .backgroundColor('rgba(248,87,73,0.14)')
       .borderRadius(15)
       .border({ width: 1, color: 'rgba(248,87,73,0.40)' })
+      .opacity(this.stopGuardActive() ? 0.45 : 1)
       .onClick(() => {
+        if (this.stopGuardActive()) {
+          this.stopGuardToast();
+          return;
+        }
         this.runtime.stopGeneration();
       })
     }
@@ -7329,13 +7607,13 @@ struct Index {
           if (this.generating && !this.compactDock()) {
             Text('■')
               .fontSize(this.fs(16))
-              .fontColor('#F85749')
+              .fontColor(this.stopGuardActive() ? this.pal().text3 : '#F85749')
               .width(46)
               .height(46)
               .textAlign(TextAlign.Center)
-              .backgroundColor('rgba(248,87,73,0.12)')
+              .backgroundColor(this.stopGuardActive() ? this.pal().chip : 'rgba(248,87,73,0.12)')
               .borderRadius(23)
-              .border({ width: 1, color: 'rgba(248,87,73,0.35)' })
+              .border({ width: 1, color: this.stopGuardActive() ? this.pal().border : 'rgba(248,87,73,0.35)' })
               .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
                 colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                 adaptiveColor: AdaptiveColor.DEFAULT,
@@ -7350,6 +7628,10 @@ struct Index {
                 this.trackDockLight(event);
               })
               .onClick(() => {
+                if (this.stopGuardActive()) {
+                  this.stopGuardToast();
+                  return;
+                }
                 this.runtime.stopGeneration();
               })
           }
@@ -7367,10 +7649,15 @@ struct Index {
             .height(42)
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
-            .backgroundColor('#F85749')
+            .backgroundColor(this.stopGuardActive() ? this.pal().chip : '#F85749')
             .borderRadius(21)
+            .opacity(this.stopGuardActive() ? 0.5 : 1)
             .shadow({ radius: 12, color: 'rgba(248,87,73,0.40)', offsetX: 0, offsetY: 5 })
             .onClick(() => {
+              if (this.stopGuardActive()) {
+                this.stopGuardToast();
+                return;
+              }
               this.runtime.stopGeneration();
             })
           } else {
@@ -7381,7 +7668,7 @@ struct Index {
             .width(this.compactDock() ? 42 : 46)
             .height(this.compactDock() ? 42 : 46)
             .textAlign(TextAlign.Center)
-            .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .borderRadius(23)
             .shadow({ radius: 12, color: 'rgba(77,107,254,0.45)', offsetX: 0, offsetY: 5 })
             .clip(true)
@@ -8286,13 +8573,8 @@ struct Index {
               ? this.tr('工作区') + ' · ' + this.runtime.browseScopeName
               : this.tr('工作区'))
               .fontSize(this.fs(10))
-              .fontColor('#22D3EE')
+              .fontColor(this.pal().accent)
               .maxLines(1)
-            Text(this.browsePath)
-              .fontSize(this.fs(11))
-              .fontColor(this.pal().text3)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
@@ -8305,7 +8587,109 @@ struct Index {
             })
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 14, bottom: 8 })
+        .padding({ left: 14, right: 14, top: 14, bottom: 6 })
+        // 路径框：可编辑，回车（或点「前往」）跳到该绝对/相对路径
+        Row({ space: 8 }) {
+          TextInput({ text: this.browsePathInput, placeholder: this.tr('路径') })
+            .layoutWeight(1)
+            .height(34)
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text)
+            .placeholderColor(this.pal().text3)
+            .backgroundColor(this.pal().inputBg)
+            .borderRadius(9)
+            .border({ width: 1, color: this.pal().border })
+            .padding({ left: 10, right: 10 })
+            .onFocus(() => {
+              this.browsePathInputFocused = true;
+            })
+            .onBlur(() => {
+              this.browsePathInputFocused = false;
+            })
+            .onChange((value: string) => {
+              this.browsePathInput = value;
+            })
+            .onSubmit(() => {
+              this.browseToTypedPath();
+            })
+          Text(this.tr('前往'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().accent)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .backgroundColor(this.pal().accentSoft)
+            .borderRadius(9)
+            .onClick(() => {
+              this.browseToTypedPath();
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, bottom: 6 })
+        // 新建文件夹：主机声明 canCreateDirectory 才可用；否则置灰并写明原因
+        Row({ space: 8 }) {
+          if (this.folderCreateOpen && this.canCreateDirUi) {
+            TextInput({ text: this.folderNameInput, placeholder: this.tr('文件夹名') })
+              .layoutWeight(1)
+              .height(32)
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text)
+              .placeholderColor(this.pal().text3)
+              .backgroundColor(this.pal().inputBg)
+              .borderRadius(9)
+              .border({ width: 1, color: this.pal().accent })
+              .padding({ left: 10, right: 10 })
+              .onChange((value: string) => {
+                this.folderNameInput = value;
+              })
+              .onSubmit(() => {
+                this.createFolderHere();
+              })
+            Text(this.tr('创建'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().accent)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.pal().accentSoft)
+              .borderRadius(9)
+              .onClick(() => {
+                this.createFolderHere();
+              })
+            Text('✕')
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text3)
+              .padding({ left: 6, right: 6, top: 6, bottom: 6 })
+              .onClick(() => {
+                this.folderCreateOpen = false;
+                this.folderNameInput = '';
+              })
+          } else {
+            Text(this.tr('新建文件夹'))
+              .fontSize(this.fs(11))
+              .fontColor(this.canCreateDirUi ? this.pal().accent : this.pal().text3)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.canCreateDirUi ? this.pal().accentSoft : this.pal().chip)
+              .borderRadius(9)
+              .opacity(this.canCreateDirUi ? 1 : 0.55)
+              .onClick(() => {
+                if (!this.canCreateDirUi) {
+                  promptAction.showToast({ message: this.tr('主机不支持新建文件夹') });
+                  return;
+                }
+                this.folderCreateOpen = true;
+                this.folderNameInput = '';
+              })
+            if (!this.canCreateDirUi) {
+              Text(this.tr('主机不支持新建文件夹'))
+                .fontSize(this.fs(10))
+                .fontColor(this.pal().text3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            } else {
+              Blank()
+            }
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, bottom: 8 })
         if (this.runtime.directoryTruncated) {
           Text(this.tr('这个目录超过 500 项，只显示前 500 个'))
             .fontSize(this.fs(10))
@@ -8361,6 +8745,17 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .onAppear(() => {
+      this.browsePathInput = this.browsePath;
+      this.browsePathInputFocused = false;
+      this.folderCreateOpen = false;
+      this.folderNameInput = '';
+      // 先按「不支持」画，探测结果回来再放开：避免换主机后沿用上一条连接的旧能力
+      this.canCreateDirUi = false;
+      this.runtime.canCreateDirectory = false;
+      // 主机有没有 directoryPicker/createDirectory，只有问一次才知道
+      this.runtime.probeCreateDirectorySupport();
+    })
   }
 
   /**
@@ -9046,7 +9441,9 @@ struct Index {
                 }, (base64: string, index: number) => index + ':' + base64.length)
               }
             }
-            if (item.text.length > 0) {
+            if (this.hasHandoff(item)) {
+              this.HandoffCard(item)
+            } else if (item.text.length > 0) {
               if (this.heartbeatBody(item).length > 0) {
                 Text(this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item))
                   .fontSize(this.fs(this.heartbeatOpen(item) ? 12 : 15))
@@ -9061,7 +9458,8 @@ struct Index {
                   })
               } else {
                 Text(this.userMessagePages(item)[this.userPageOf(item, this.userMessagePages(item).length)])
-                  .fontSize(this.fs(15))
+                  .fontSize(this.chatFs(15))
+                  .lineHeight(this.chatLineHeight(this.chatFs(15)))
                   .fontColor('#FFFFFF')
                   .textAlign(TextAlign.Start)
                 if (this.userMessagePages(item).length > 1) {
@@ -9113,7 +9511,10 @@ struct Index {
             }
           }
           .padding({ top: 10, bottom: 10, left: 14, right: 14 })
-          .linearGradient({ angle: 135, colors: [['#3D5CF6', 0], ['#2E7CF0', 0.6], ['#22D3EE', 1]] })
+          .linearGradient({
+            angle: 135,
+            colors: [[this.pal().accent2, 0], [this.pal().accent2, 0.7], [this.pal().accent, 1]]
+          })
           .borderRadius({ topLeft: 18, topRight: 18, bottomLeft: 18, bottomRight: 6 })
           .alignItems(HorizontalAlign.Start)
           .shadow({ radius: 12, color: 'rgba(61,92,246,0.30)', offsetX: 0, offsetY: 3 })
@@ -9272,6 +9673,85 @@ struct Index {
     .width('100%')
   }
 
+  /**
+   * 跨智能体移交（handoff）卡片：来源 → 目标 + 轮数/改动文件 + 展开的上下文正文。
+   * 默认展开，点标题行收起；正文很长时卡片内滚动，不把整条会话撑爆。
+   */
+  @Builder
+  HandoffCard(item: ChatItem) {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('⇄')
+          .fontSize(this.chatFs(13))
+          .fontColor('#FFFFFF')
+        Column({ space: 2 }) {
+          Text(this.handoffTitle(item))
+            .fontSize(this.chatFs(13))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .maxLines(2)
+          Row({ space: 6 }) {
+            Text(this.handoffStats(item))
+              .fontSize(this.chatFs(10))
+              .fontColor('rgba(255,255,255,0.76)')
+              .maxLines(1)
+            if (this.handoffPreset(item).length > 0) {
+              Text(this.handoffPreset(item))
+                .fontSize(this.chatFs(9))
+                .fontColor('#FFFFFF')
+                .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                .backgroundColor('rgba(255,255,255,0.18)')
+                .borderRadius(6)
+            }
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text(this.handoffOpen(item) ? '⌃' : '⌄')
+          .fontSize(this.chatFs(13))
+          .fontColor('rgba(255,255,255,0.85)')
+          .padding({ left: 4, right: 2 })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.toggleHandoff(item);
+      })
+      if (this.handoffOpen(item) && this.handoffBody(item).length > 0) {
+        Scroll() {
+          Text(this.handoffBody(item))
+            .fontSize(this.chatFs(12))
+            .lineHeight(this.chatLineHeight(this.chatFs(12)))
+            .fontColor('rgba(255,255,255,0.92)')
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .constraintSize({ maxHeight: 240 })
+        .width('100%')
+        .padding(10)
+        .backgroundColor('rgba(0,0,0,0.18)')
+        .borderRadius(10)
+        .scrollBar(BarState.Off)
+      }
+      // 信封里跟在 </handoff_context> 后面的才是「这次要做什么」，别把它吞掉
+      if (this.handoffInstruction(item).length > 0) {
+        Text(this.handoffInstruction(item))
+          .fontSize(this.chatFs(15))
+          .lineHeight(this.chatLineHeight(this.chatFs(15)))
+          .fontColor('#FFFFFF')
+          .textAlign(TextAlign.Start)
+          .width('100%')
+          .margin({ top: 2 })
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor('rgba(255,255,255,0.12)')
+    .borderRadius(12)
+    .border({ width: 1, color: 'rgba(255,255,255,0.20)' })
+    .alignItems(HorizontalAlign.Start)
+  }
+
   /** 轻量 Markdown 渲染：代码块、标题、行内代码与粗体标记不再裸露。 */
   @Builder
   MarkdownText(text: string, streaming: boolean) {
@@ -9283,7 +9763,7 @@ struct Index {
             Row({ space: 0 }) {
               ForEach(line.tableHeader, (cell: string, ci: number) => {
                 Text(cell)
-                  .fontSize(this.fs(12))
+                  .fontSize(this.chatFs(12))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.pal().text)
                   .padding({ left: 8, right: 8, top: 6, bottom: 6 })
@@ -9297,7 +9777,7 @@ struct Index {
               Row({ space: 0 }) {
                 ForEach(row, (cell: string, ci: number) => {
                   Text(cell)
-                    .fontSize(this.fs(12))
+                    .fontSize(this.chatFs(12))
                     .fontColor(this.pal().text2)
                     .padding({ left: 8, right: 8, top: 5, bottom: 5 })
                     .layoutWeight(1)
@@ -9344,7 +9824,7 @@ struct Index {
             Column({ space: 0 }) {
               ForEach(line.codeLines, (codeLine: string, ci: number) => {
                 Text(codeLine.length > 0 ? codeLine : ' ')
-                  .fontSize(this.fs(12))
+                  .fontSize(this.chatFs(12))
                   .fontFamily('monospace')
                   .fontColor(this.pal().text2)
                   .width('100%')
@@ -9376,7 +9856,7 @@ struct Index {
         } else if (line.quote) {
           // 引用块：左侧 3vp 竖线 + 灰字（用 border-left，高度跟着内容走）
           Column() {
-            this.MdInline(this.fs(14), FontWeight.Normal, this.pal().text2, line.spans)
+            this.MdInline(this.chatFs(14), FontWeight.Normal, this.pal().text2, line.spans)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
@@ -9385,14 +9865,14 @@ struct Index {
         } else if (line.bullet) {
           Row({ space: 6 }) {
             Text('·')
-              .fontSize(this.fs(15))
+              .fontSize(this.chatFs(15))
               .fontColor(this.pal().text3)
-            this.MdInline(this.fs(15), FontWeight.Normal, this.pal().text, line.spans)
+            this.MdInline(this.chatFs(15), FontWeight.Normal, this.pal().text, line.spans)
           }
           .width('100%')
           .alignItems(VerticalAlign.Top)
         } else {
-          this.MdInline(line.heading ? this.fs(17) : this.fs(15),
+          this.MdInline(line.heading ? this.chatFs(17) : this.chatFs(15),
             line.heading ? FontWeight.Bold : FontWeight.Normal, this.pal().text, line.spans)
         }
       }, (line: MdLine, index: number) => index.toString() + ':' + this.imageVersion)
@@ -9414,12 +9894,12 @@ struct Index {
           .fontFamily(span.code ? 'monospace' : '')
           .fontWeight(span.bold || span.code ? FontWeight.Medium : weight)
           .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-          .fontColor(span.href.length > 0 ? '#22D3EE' : color)
+          .fontColor(span.href.length > 0 ? this.pal().accent : color)
           .decoration({
             type: span.strike
               ? TextDecorationType.LineThrough
               : (span.href.length > 0 ? TextDecorationType.Underline : TextDecorationType.None),
-            color: span.strike ? color : (span.href.length > 0 ? '#22D3EE' : color)
+            color: span.strike ? color : (span.href.length > 0 ? this.pal().accent : color)
           })
           .textBackgroundStyle({
             color: span.code ? this.pal().chip : '#00000000',
@@ -9433,6 +9913,7 @@ struct Index {
       }, (span: MdSpan, index: number) => 'sp' + index + ':' + span.text)
     }
     .fontSize(size)
+    .lineHeight(this.chatLineHeight(size))
     .fontColor(color)
     .width('100%')
     .textAlign(TextAlign.Start)
@@ -10785,7 +11266,7 @@ struct Index {
           .width('100%')
           .textAlign(TextAlign.Center)
           .padding({ top: 12, bottom: 12 })
-          .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+          .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
           .borderRadius(12)
           .onClick(() => {
             this.copyDeviceDetail();
@@ -11016,7 +11497,7 @@ struct Index {
     return parts.join(' · ');
   }
 
-  /** 主题色选择：5 套氛围色，点一下立即生效。 */
+  /** 配色选择：10 套预设（0 默认 + 9 套），每行一个色块 + 名称，点一下立即生效。 */
   @Builder
   TintPickerOverlay() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -11029,42 +11510,57 @@ struct Index {
         })
       Column({ space: 6 }) {
         Row() {
-          Text(this.tr('主题色'))
+          Text(this.tr('配色'))
             .fontSize(this.fs(16))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.pal().text)
           Blank()
           Text(this.tr('收起'))
             .fontSize(this.fs(13))
-            .fontColor('#22D3EE')
+            .fontColor(this.pal().accent)
             .padding({ left: 8, right: 2, top: 6, bottom: 6 })
             .onClick(() => {
               this.tintPickerOpen = false;
             })
         }
         .width('100%')
-        ForEach([0, 1, 2, 3, 4], (tint: number) => {
-          Row({ space: 10 }) {
-            Text(this.tintName(tint))
-              .fontSize(this.fs(14))
-              .fontColor(this.pal().text)
-            Blank()
-            if (this.uiThemeTint === tint) {
-              Text('✓')
-                .fontSize(this.fs(14))
-                .fontColor('#22D3EE')
-            }
+        Scroll() {
+          Column({ space: 6 }) {
+            ForEach(this.tintList(), (tint: number) => {
+              Row({ space: 10 }) {
+                // 色块就是这个预设的强调色，选哪套一眼能看出来
+                Column()
+                  .width(18)
+                  .height(18)
+                  .borderRadius(9)
+                  .backgroundColor(tintAccent(tint))
+                  .border({ width: 1, color: this.pal().borderStrong })
+                Text(this.tintName(tint))
+                  .fontSize(this.fs(14))
+                  .fontColor(this.pal().text)
+                Blank()
+                if (this.uiThemeTint === tint) {
+                  Text('✓')
+                    .fontSize(this.fs(14))
+                    .fontColor(this.pal().accent)
+                }
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+              .backgroundColor(this.uiThemeTint === tint ? this.pal().inputBg : Color.Transparent)
+              .borderRadius(12)
+              .onClick(() => {
+                this.tapHaptic();
+                this.uiThemeTint = tint;
+                this.runtime.setThemeTint(tint);
+              })
+            }, (tint: number) => 'tint-' + tint)
           }
           .width('100%')
-          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-          .backgroundColor(this.uiThemeTint === tint ? this.pal().inputBg : Color.Transparent)
-          .borderRadius(12)
-          .onClick(() => {
-            this.tapHaptic();
-            this.uiThemeTint = tint;
-            this.runtime.setThemeTint(tint);
-          })
-        }, (tint: number) => 'tint-' + tint)
+        }
+        .constraintSize({ maxHeight: 420 })
+        .scrollBar(BarState.Off)
+        .width('100%')
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 18 })
@@ -11076,12 +11572,21 @@ struct Index {
       })
       .borderRadius({ topLeft: 20, topRight: 20 })
       .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
-      .transition(TransitionEffect.translate({ y: 280 })
+      .transition(TransitionEffect.translate({ y: 340 })
         .combine(TransitionEffect.opacity(0))
         .animation({ duration: 200, curve: Curve.Friction }))
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 配色面板要列的 10 套预设（0 默认 + 9 套）。 */
+  private tintList(): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < TINT_COUNT; i++) {
+      out.push(i);
+    }
+    return out;
   }
 
   private tintName(tint: number): string {
@@ -11097,7 +11602,144 @@ struct Index {
     if (tint === 4) {
       return this.tr('玫紫');
     }
+    if (tint === 5) {
+      return this.tr('靛蓝');
+    }
+    if (tint === 6) {
+      return this.tr('石墨');
+    }
+    if (tint === 7) {
+      return this.tr('青瓷');
+    }
+    if (tint === 8) {
+      return this.tr('琥珀');
+    }
+    if (tint === 9) {
+      return this.tr('樱粉');
+    }
     return this.tr('默认');
+  }
+
+  /** 聊天排版：字号（小/标准/大）与行距（紧凑/标准/宽松）两组独立预设，点完立即重排。 */
+  @Builder
+  TypographyOverlay() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('rgba(8,12,24,0.45)')
+        .onClick(() => {
+          this.typographyOpen = false;
+        })
+      Column({ space: 12 }) {
+        Row() {
+          Text(this.tr('聊天排版'))
+            .fontSize(this.fs(16))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal().text)
+          Blank()
+          Text(this.tr('完成'))
+            .fontSize(this.fs(13))
+            .fontColor(this.pal().accent)
+            .padding({ left: 8, right: 2, top: 6, bottom: 6 })
+            .onClick(() => {
+              this.typographyOpen = false;
+            })
+        }
+        .width('100%')
+        // 字号
+        Column({ space: 6 }) {
+          Text(this.tr('字号'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .width('100%')
+          Row({ space: 8 }) {
+            ForEach([0, 1, 2], (step: number) => {
+              Text(step === 0 ? this.tr('小') : (step === 2 ? this.tr('大') : this.tr('标准')))
+                .fontSize(this.fs(13))
+                .fontColor(this.uiChatFontStep === step ? '#FFFFFF' : this.pal().text2)
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .padding({ top: 9, bottom: 9 })
+                .backgroundColor(this.uiChatFontStep === step ? this.pal().accent2 : this.pal().chip)
+                .borderRadius(10)
+                .border({ width: 1, color: this.uiChatFontStep === step ? this.pal().accent2 : this.pal().border })
+                .onClick(() => {
+                  this.tapHaptic();
+                  this.uiChatFontStep = step;
+                  this.runtime.setChatFontStep(step);
+                })
+            }, (step: number) => 'chatfont-' + step)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        // 行距
+        Column({ space: 6 }) {
+          Text(this.tr('行距'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .width('100%')
+          Row({ space: 8 }) {
+            ForEach([0, 1, 2], (step: number) => {
+              Text(step === 0 ? this.tr('紧凑') : (step === 2 ? this.tr('宽松') : this.tr('标准')))
+                .fontSize(this.fs(13))
+                .fontColor(this.uiChatLeadingStep === step ? '#FFFFFF' : this.pal().text2)
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .padding({ top: 9, bottom: 9 })
+                .backgroundColor(this.uiChatLeadingStep === step ? this.pal().accent2 : this.pal().chip)
+                .borderRadius(10)
+                .border({ width: 1, color: this.uiChatLeadingStep === step ? this.pal().accent2 : this.pal().border })
+                .onClick(() => {
+                  this.tapHaptic();
+                  this.uiChatLeadingStep = step;
+                  this.runtime.setChatLeadingStep(step);
+                })
+            }, (step: number) => 'chatlead-' + step)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        // 预览：所见即所得，改完不用退出去看
+        Column({ space: 0 }) {
+          Text(this.tr('回复预览'))
+            .fontSize(this.fs(9))
+            .fontColor(this.pal().text3)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(this.tr('这一段用来预览聊天字号与行距，调好再返回会话。'))
+            .fontSize(this.chatFs(15))
+            .lineHeight(this.chatLineHeight(this.chatFs(15)))
+            .fontColor(this.pal().text)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor(this.pal().inputBg)
+        .borderRadius(12)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 480 })
+      .padding({ left: 20, right: 20, top: 16, bottom: 22 })
+      .backgroundColor(this.overlayGlass())
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        blurOptions: { grayscale: [0, 12] }
+      })
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
+      .transition(TransitionEffect.translate({ y: 300 })
+        .combine(TransitionEffect.opacity(0))
+        .animation({ duration: 200, curve: Curve.Friction }))
+    }
+    .width('100%')
+    .height('100%')
   }
 
   /** 连接详情：传输路径 / 握手耗时 / 测延迟 / 回落原因（点顶栏传输徽标打开）。 */
@@ -11405,12 +12047,17 @@ struct Index {
         if (this.botTargetIdUi.length > 0 && this.botRunningUi) {
           Text(this.tr('停止'))
             .fontSize(12)
-            .fontColor(this.pal().danger)
+            .fontColor(this.stopGuardActive() ? this.pal().text3 : this.pal().danger)
             .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-            .backgroundColor(this.pal().dangerSoft)
+            .backgroundColor(this.stopGuardActive() ? this.pal().chip : this.pal().dangerSoft)
             .borderRadius(15)
+            .opacity(this.stopGuardActive() ? 0.55 : 1)
             .margin({ right: 2 })
             .onClick(() => {
+              if (this.stopGuardActive()) {
+                this.stopGuardToast();
+                return;
+              }
               this.runtime.stopBotTarget().then((stopped: boolean) => {
                 if (stopped) {
                   // 宿主语义：停止只中断这一轮，已转后台的 shell 任务还在跑，说清楚免得用户以为没停
@@ -11773,7 +12420,9 @@ struct Index {
       // key 以解析时补的 seq 打头：主机给的行 id 常常是空串，同一秒里两条正文相同的消息
       // 会撞 key，ForEach 直接丢掉后一条（表现为「最新回复不显示」）。seq 由解析层给，
       // 翻页时也不会重排；本地回显行（seq=0）靠 id 前缀区分。
-      }, (row: BotRow) => botRowKey(row) + (row.live ? '|l' + row.text.length : ''))
+      }, (row: BotRow) => botRowKey(row) + (row.live ? '|l' + row.text.length : '')
+        // Bot 会话同主会话：排版档位进 key，改字号/行距立刻重建气泡
+        + '|f' + this.uiChatFontStep + 'l' + this.uiChatLeadingStep)
     }
     .layoutWeight(1)
     .width('100%')
@@ -12157,7 +12806,7 @@ struct Index {
       inputBg: this.pal().inputBg,
       fg: this.pal().text,
       placeholderColor: this.pal().text3,
-      accent: '#22D3EE',
+      accent: this.pal().accent,
       dockBorder: this.pal().border,
       onChange: (value: string) => {
         this.botInput = value;
@@ -12241,7 +12890,10 @@ struct Index {
         if (row.kind === 'user') {
           ChatBubbleView('user', row.text,
             this.botRowClock(row.time, row.live), row.fileNames,
-            this.pal().text, this.pal().inputBg, this.pal().text2, this.pal().text3)
+            this.pal().text, this.pal().inputBg, this.pal().text2, this.pal().text3,
+            this.pal().accent, this.pal().accent2,
+            this.chatFs(ChatMetrics.bubbleFont) / ChatMetrics.bubbleFont,
+            this.chatLineHeight(this.chatFs(ChatMetrics.bubbleFont)))
         } else {
           // Bot 的回复按 Markdown 渲染：以前用纯文本气泡，`**加粗**`、代码块、链接都原样露出
           Column({ space: 2 }) {
@@ -12281,6 +12933,7 @@ struct Index {
       if (picked.length === 0) {
         return;
       }
+      this.markSendJustNow();
       this.runtime.sendBotMessage('', picked).then(() => {
         this.scheduleBotScrollToEnd();
       }).catch((error: Error) => {
@@ -12300,6 +12953,7 @@ struct Index {
       if (picked === undefined) {
         return;
       }
+      this.markSendJustNow();
       this.runtime.sendBotMessage('', [picked]).then(() => {
         this.scheduleBotScrollToEnd();
       }).catch((error: Error) => {
@@ -12354,6 +13008,7 @@ struct Index {
       if (files.length === 0) {
         return;
       }
+      this.markSendJustNow();
       this.runtime.sendBotMessage('', [], files).then(() => {
         this.scheduleBotScrollToEnd();
         promptAction.showToast({ message: this.tr('已发送文件：') + files[0].name });
@@ -12797,6 +13452,7 @@ struct Index {
       return;
     }
     this.botInput = '';
+    this.markSendJustNow();
     this.runtime.sendBotMessage(text, []).then(() => {
       setTimeout(() => {
         this.botListScroller.scrollEdge(Edge.Bottom);
@@ -13721,7 +14377,7 @@ struct Index {
             .fontColor('#FFFFFF')
             .padding({ left: 26, right: 26 })
             .borderRadius(20)
-            .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .enabled(this.promptInput.trim().length > 0 || this.pendingImages.length > 0)
             .onClick(() => {
               this.composerExpanded = false;
@@ -13839,7 +14495,7 @@ struct Index {
           .width('100%')
           .textAlign(TextAlign.Center)
           .padding({ top: 13, bottom: 13 })
-          .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+          .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
           .borderRadius(12)
           .onClick(() => {
             const path: string = this.workspacePathInput.trim();
@@ -14238,7 +14894,7 @@ struct Index {
             .fontSize(this.fs(13))
             .fontColor('#FFFFFF')
             .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-            .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .borderRadius(12)
             .onClick(() => {
               this.runtime.addPrompt(this.promptDraftInput);
@@ -14268,6 +14924,15 @@ struct Index {
 
   /** 底部弹层的统一底色：半透明 + 背景磨砂，透出后面的会话内容。 */
   /** 窄屏（手机竖屏）顶栏空间紧：隐藏「切换」二字，只留主机名与箭头。 */
+  /**
+   * 顶栏标题的最大宽度：整行里居中，右侧固定占 120vp 按钮，
+   * 不扣掉就会压到齿轮上（手机上尤其明显）。两侧各留 130 的余量。
+   */
+  private headerTitleCap(): number {
+    const width: number = this.windowWidthVp > 0 ? this.windowWidthVp : 360;
+    return Math.max(120, Math.min(200, width - 260));
+  }
+
   private compactHeader(): boolean {
     return this.windowWidthVp > 0 && this.windowWidthVp < 520;
   }
@@ -14497,7 +15162,7 @@ struct Index {
             .height(36)
             .fontSize(14)
             .backgroundColor(Color.Transparent)
-            .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+            .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .fontColor('#FFFFFF')
             .borderRadius(12)
             .onClick(() => {
@@ -14607,7 +15272,7 @@ struct Index {
           .height(38)
           .fontSize(14)
           .backgroundColor(Color.Transparent)
-          .linearGradient({ angle: 135, colors: [['#4D6BFE', 0], ['#22D3EE', 1]] })
+          .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
           .fontColor('#FFFFFF')
           .borderRadius(12)
           .enabled(this.busyAction.length === 0)
@@ -14859,6 +15524,71 @@ class ServerChoice {
 }
 
 /** 设置面板里的一项主题选择。 */
+/** 跨智能体移交信封的解析结果（`<!-- dsh-handoff:v1 {…} -->` + `<handoff_context>`）。 */
+class HandoffInfo {
+  sourceBackend: string = '';
+  targetBackend: string = '';
+  sourceTitle: string = '';
+  preset: string = '';
+  turns: number = 0;
+  files: number = 0;
+  contextBody: string = '';
+  instruction: string = '';
+}
+
+function handoffStringField(record: Record<string, Object>, key: string): string {
+  const value: Object | undefined = record[key];
+  return typeof value === 'string' ? value as string : '';
+}
+
+function handoffNumberField(record: Record<string, Object>, key: string): number {
+  const value: Object | undefined = record[key];
+  return typeof value === 'number' ? value as number : 0;
+}
+
+/**
+ * 解析主机发来的跨智能体移交消息。只认严格信封（必须以信封开头），
+ * 避免把普通对话里恰好出现的 `dsh-handoff` 字样误判成卡片。
+ */
+function parseHandoffMessage(text: string): HandoffInfo | undefined {
+  const prefix: string = '<!-- dsh-handoff:v1 ';
+  const start: number = text.indexOf(prefix);
+  if (start < 0 || text.substring(0, start).trim().length > 0) {
+    return undefined;
+  }
+  const headerEnd: number = text.indexOf(' -->', start + prefix.length);
+  if (headerEnd < 0) {
+    return undefined;
+  }
+  const bodyOpen: number = text.indexOf('<handoff_context>', headerEnd);
+  const bodyClose: number = text.indexOf('</handoff_context>', bodyOpen);
+  if (bodyOpen < 0 || bodyClose < 0) {
+    return undefined;
+  }
+  let meta: Record<string, Object> | undefined = undefined;
+  try {
+    meta = JSON.parse(text.substring(start + prefix.length, headerEnd)) as Record<string, Object>;
+  } catch (error) {
+    return undefined;
+  }
+  if (meta === undefined) {
+    return undefined;
+  }
+  const info: HandoffInfo = new HandoffInfo();
+  info.sourceBackend = handoffStringField(meta, 'sourceBackend');
+  info.targetBackend = handoffStringField(meta, 'targetBackend');
+  if (info.sourceBackend.length === 0 || info.targetBackend.length === 0) {
+    return undefined;
+  }
+  info.sourceTitle = handoffStringField(meta, 'sourceTitle');
+  info.preset = handoffStringField(meta, 'preset');
+  info.turns = handoffNumberField(meta, 'turnsCount');
+  info.files = handoffNumberField(meta, 'filesCount');
+  info.contextBody = text.substring(bodyOpen + 18, bodyClose).trim();
+  info.instruction = text.substring(bodyClose + 19).trim();
+  return info;
+}
+
 class ThemeChoice {
   value: number = 0;
   label: string = '';

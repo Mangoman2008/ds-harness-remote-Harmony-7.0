@@ -720,6 +720,41 @@ function buildEnglish(): Map<string, string> {
   map.set('链路日志（已落盘，重启 App 也保留）', 'Link log (persisted; survives app restart)');
   map.set('鲸娘在干活', 'Mochi is working');
   map.set('鲸娘在待命（设置里可关掉）', 'Mochi is idle (can be turned off in settings)');
+  // —— 对齐上游 0.6.9：隐藏离线主机 / 工作区路径与新建文件夹 / 发送防误触 / 交接卡片 / 配色与聊天排版 ——
+  map.set('隐藏离线', 'Hide offline');
+  map.set('显示全部', 'Show all');
+  map.set('没有在线的主机', 'No hosts online');
+  map.set('在线主机才会出现在这里', 'Only online hosts are listed here');
+  map.set('路径', 'Path');
+  map.set('前往', 'Go');
+  map.set('新建文件夹', 'New folder');
+  map.set('文件夹名', 'Folder name');
+  map.set('创建失败：', 'Could not create: ');
+  map.set('已创建', 'Created');
+  map.set('主机不支持新建文件夹', 'This host does not support creating folders');
+  map.set('无法打开这个路径', 'Could not open this path');
+  map.set('刚发出，稍等再停', 'Just sent — wait a moment before stopping');
+  map.set('上下文移交', 'Context handoff');
+  map.set('展开移交上下文', 'Expand handoff context');
+  map.set('收起移交上下文', 'Collapse handoff context');
+  map.set(' 轮对话', ' turns');
+  map.set(' 个改动文件', ' edited files');
+  map.set('代码审核', 'Code review');
+  map.set('继续开发', 'Continue development');
+  map.set('自定义指令', 'Custom instruction');
+  map.set('配色', 'Color palette');
+  map.set('聊天排版', 'Chat typography');
+  map.set('回复预览', 'Preview');
+  map.set('这一段用来预览聊天字号与行距，调好再返回会话。',
+    'This paragraph previews the chat font size and line spacing before you go back.');
+  map.set('字号', 'Font size');
+  map.set('行距', 'Line spacing');
+  map.set('宽松', 'Relaxed');
+  map.set('靛蓝', 'Indigo');
+  map.set('石墨', 'Graphite');
+  map.set('青瓷', 'Celadon');
+  map.set('琥珀', 'Amber');
+  map.set('樱粉', 'Sakura');
 
   return map;
 }

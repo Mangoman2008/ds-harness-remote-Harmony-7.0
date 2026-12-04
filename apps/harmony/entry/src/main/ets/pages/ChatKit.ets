@@ -33,12 +33,14 @@ export class ChatMetrics {
  */
 @Builder
 export function ChatBubbleView(kind: string, text: string, time: string, files: string[],
-  fg: string, inputBg: string, text2: string, text3: string) {
+  fg: string, inputBg: string, text2: string, text3: string,
+  accent: string, accent2: string, fontScale: number, lineHeight: number) {
   Row() {
     Column({ space: 6 }) {
       if (text.length > 0) {
         Text(text)
-          .fontSize(ChatMetrics.bubbleFont)
+          .fontSize(ChatMetrics.bubbleFont * fontScale)
+          .lineHeight(lineHeight)
           .fontColor(kind === 'user' ? '#FFFFFF' : fg)
           .textAlign(TextAlign.Start)
           .copyOption(CopyOptions.LocalDevice)
@@ -76,9 +78,9 @@ export function ChatBubbleView(kind: string, text: string, time: string, files: 
       top: ChatMetrics.bubblePadTop, bottom: ChatMetrics.bubblePadBottom,
       left: ChatMetrics.bubblePadLeft, right: ChatMetrics.bubblePadRight
     })
-    .backgroundColor(kind === 'user' ? '#3D5CF6' : inputBg)
+    .backgroundColor(kind === 'user' ? accent2 : inputBg)
     .linearGradient(kind === 'user'
-      ? { angle: 135, colors: [['#3D5CF6', 0], ['#2E7CF0', 0.6], ['#22D3EE', 1]] }
+      ? { angle: 135, colors: [[accent2, 0], [accent2, 0.7], [accent, 1]] }
       : { angle: 135, colors: [[inputBg, 0], [inputBg, 1]] })
     .borderRadius(kind === 'user'
       ? { topLeft: ChatMetrics.bubbleRadius, topRight: ChatMetrics.bubbleRadius,

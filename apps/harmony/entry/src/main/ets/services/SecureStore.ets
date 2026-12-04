@@ -31,8 +31,14 @@ const KEY_HOST_INFO = 'dshremote.hostInfo.v1';
 const KEY_SESSION_SNAPSHOT = 'dshremote.sessionSnapshot.v1';
 /** 精简历史：主机把历史里的工具参数/输出转摘要，省流量。 */
 const KEY_COMPACT_HISTORY = 'dshremote.compactHistory.v1';
-/** 主题着色（0 默认/1 深海/2 森林/3 暖沙/4 玫紫）。 */
+/** 主题着色（0 默认/1 深海/2 森林/3 暖沙/4 玫紫/5 靛蓝/6 石墨/7 青瓷/8 琥珀/9 樱粉）。 */
 const KEY_THEME_TINT = 'dshremote.themeTint.v1';
+/** 设备列表「隐藏离线」开关（对齐上游 0.6.9）。 */
+const KEY_HIDE_OFFLINE = 'dshremote.hideOffline.v1';
+/** 聊天排版：字号档位 0 小 / 1 标准 / 2 大。 */
+const KEY_CHAT_FONT = 'dshremote.chatFont.v1';
+/** 聊天排版：行距档位 0 紧凑 / 1 标准 / 2 宽松。 */
+const KEY_CHAT_LEADING = 'dshremote.chatLeading.v1';
 /** 桌宠（鲸娘）：干活/等你确认/完成 四态小挂件。 */
 const KEY_PET = 'dshremote.pet.v1';
 const KEY_HOME_MASCOT: string = 'ui.homeMascot';
@@ -939,6 +945,46 @@ export class SecureStore {
       this.putSync(KEY_PET, enabled ? '1' : '0');
     } catch (error) {
       logWarn('pet save failed');
+    }
+  }
+
+  loadHideOffline(): boolean {
+    return this.getSync(KEY_HIDE_OFFLINE, '0') === '1';
+  }
+
+  saveHideOffline(enabled: boolean): void {
+    try {
+      this.putSync(KEY_HIDE_OFFLINE, enabled ? '1' : '0');
+    } catch (error) {
+      logWarn('hide offline save failed');
+    }
+  }
+
+  /** 聊天字号档位：0 小 / 1 标准 / 2 大（默认标准）。 */
+  loadChatFontStep(): number {
+    const parsed: number = Number.parseInt(this.getSync(KEY_CHAT_FONT, '1'));
+    return parsed >= 0 && parsed <= 2 ? parsed : 1;
+  }
+
+  saveChatFontStep(value: number): void {
+    try {
+      this.putSync(KEY_CHAT_FONT, '' + value);
+    } catch (error) {
+      logWarn('chat font save failed');
+    }
+  }
+
+  /** 聊天行距档位：0 紧凑 / 1 标准 / 2 宽松（默认标准）。 */
+  loadChatLeadingStep(): number {
+    const parsed: number = Number.parseInt(this.getSync(KEY_CHAT_LEADING, '1'));
+    return parsed >= 0 && parsed <= 2 ? parsed : 1;
+  }
+
+  saveChatLeadingStep(value: number): void {
+    try {
+      this.putSync(KEY_CHAT_LEADING, '' + value);
+    } catch (error) {
+      logWarn('chat leading save failed');
     }
   }
 

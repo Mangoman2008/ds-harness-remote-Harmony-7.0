@@ -59,6 +59,10 @@ export class HostSkill {
 export class DirectoryListing {
   entries: DirectoryEntry[] = [];
   truncated: boolean = false;
+  /** 主机返回的绝对路径（directoryPicker/list 才有，workspaceFiles/list 可能是相对的）。 */
+  path: string = '';
+  /** 主机是否允许在这个目录下新建子目录（`directoryPicker/createDirectory`）。 */
+  canCreateDirectory: boolean = false;
 }
 
 export class HarnessWorkspace {
@@ -542,6 +546,7 @@ export class HarnessAlphaClient {
       return listing;
     }
     listing.truncated = asBool(root['truncated']) === true;
+    listing.path = jsonStr(root, 'path', '');
     const items: Object[] | undefined = asArray(root['entries']);
     if (items !== undefined) {
       for (const item of items) {
@@ -601,7 +606,11 @@ export class HarnessAlphaClient {
     return out;
   }
 
-  async listDirectory(path: string): Promise<DirectoryEntry[]> {
+  /**
+   * 列主机上的目录（`directoryPicker/list`）：entries + 绝对路径 + 能否建子目录。
+   * 协议 0.6.9 起 Host 会带 `canCreateDirectory`，老 Host 没有这个字段就按 false 处理。
+   */
+  async listDirectory(path: string): Promise<DirectoryListing> {
     // 主机侧对应的是 directoryPicker/list，参数是裸 path（不是 {request:{path}}）
     const args: Record<string, Object> = { 'path': path };
     const value: Object = await this.callValue('directoryPicker/list', args);
@@ -610,7 +619,11 @@ export class HarnessAlphaClient {
     if (items === undefined && root !== undefined) {
       items = asArray(root['items']);
     }
-    const out: DirectoryEntry[] = [];
+    const listing: DirectoryListing = new DirectoryListing();
+    if (root !== undefined) {
+      listing.path = jsonStr(root, 'path', '');
+      listing.canCreateDirectory = asBool(root['canCreateDirectory']) === true;
+    }
     if (items !== undefined) {
       for (const item of items) {
         const record: Record<string, Object> | undefined = asRecord(item);
@@ -629,12 +642,28 @@ export class HarnessAlphaClient {
         const size: Object | undefined = record['size'];
         entry.size = typeof size === 'number' ? size as number : 0;
         if (entry.name.length > 0) {
-          out.push(entry);
+          listing.entries.push(entry);
         }
       }
     }
-    logInfo('listDirectory -> ' + out.length + ' item(s)');
-    return out;
+    logInfo('listDirectory -> ' + listing.entries.length + ' item(s), canCreate='
+      + (listing.canCreateDirectory ? 'yes' : 'no'));
+    return listing;
+  }
+
+  /**
+   * 在已有的绝对父目录下新建一个子目录（`directoryPicker/createDirectory`，0.6.9+）。
+   * 返回新建目录的绝对路径；Host 不支持时网关会拒绝，由调用方按「主机不支持」提示。
+   */
+  async createDirectory(path: string, name: string): Promise<string> {
+    const args: Record<string, Object> = { 'path': path, 'name': name };
+    const value: Object = await this.callValue('directoryPicker/createDirectory', args);
+    if (typeof value !== 'string') {
+      return '';
+    }
+    const created: string = value as string;
+    logInfo('directoryPicker/createDirectory ok');
+    return created;
   }
 
   /** 新建工作区（Host 侧创建目录并登记）。 */

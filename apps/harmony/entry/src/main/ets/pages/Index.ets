@@ -149,6 +149,9 @@ struct Index {
   @State sessionsLoadFailed: boolean = false;
   @State messages: ChatItem[] = [];
   @State generating: boolean = false;
+  /** 鱼娘台词的轮换计数（每 4 秒 +1，让同一状态下换着说）。 */
+  @State petTalkTick: number = 0;
+  private petTalkTimer: number = -1;
   /** 思考时的「字符雨」两行（每 90ms 抖一次），像 Matrix 那样跳字。 */
   @State thinkingRain: string[] = ['', ''];
   private rainTimer: number = -1;
@@ -593,6 +596,12 @@ struct Index {
     this.maidTimer = setInterval(() => {
       this.maidBob = !this.maidBob;
     }, 2000);
+    // 鱼娘台词每 4 秒换一句，别让她一直说同一句话
+    if (this.petTalkTimer < 0) {
+      this.petTalkTimer = setInterval(() => {
+        this.petTalkTick = this.petTalkTick + 1;
+      }, 4000);
+    }
     // 桌宠精灵图：素材（dsh-go 的 whale-girl 包）只在本机存在，缺省时自动回退到 emoji
     this.petSleepTimer = setInterval(() => {
       if (this.runtime.petState() === 'idle' && this.petIdleSince > 0
@@ -606,6 +615,10 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    if (this.petTalkTimer >= 0) {
+      clearInterval(this.petTalkTimer);
+      this.petTalkTimer = -1;
+    }
     this.stopThinkingRain();
     if (this.waitTimer >= 0) {
       clearInterval(this.waitTimer);
@@ -3038,18 +3051,57 @@ struct Index {
     return anim === undefined ? 0 : anim.sheetW * PET_SCALE;
   }
 
+  /**
+   * 鱼娘说的话：按当前活动给不同台词，并且每 4 秒轮换一句，
+   * 免得一直显示同一句像卡住了。台词都很短，气泡不会被撑大。
+   */
   private petHint(): string {
     const state: string = this.runtime.petState();
+    const tick: number = this.petTalkTick;
     if (state === 'working') {
-      return this.tr('鱼娘在干活');
+      // 正在改代码（最近有写文件/跑命令）和只是“在想”分开说
+      if (this.petLooksLikeCoding()) {
+        const lines: string[] = [
+          this.tr('别催别催，这个活有点难'),
+          this.tr('等我捋捋这段代码'),
+          this.tr('正在敲代码，马上好')
+        ];
+        return lines[tick % lines.length];
+      }
+      const busy: string[] = [
+        this.tr('让我想想…'),
+        this.tr('再等等，马上就好了'),
+        this.tr('这个我得琢磨一下')
+      ];
+      return busy[tick % busy.length];
     }
     if (state === 'waiting') {
-      return this.tr('等你确认');
+      return this.tr('你看一眼嘛，卡在确认上了');
     }
     if (state === 'done') {
-      return this.tr('这轮做完了');
+      return this.tr('完工了！');
     }
-    return '';
+    const idle: string[] = [this.tr('鱼娘待命中'), this.tr('等你派活')];
+    return idle[tick % idle.length];
+  }
+
+  /** 最近两条工具调用里有没有“写代码/跑命令”，用来决定鱼娘说“别催”还是“让我想想”。 */
+  private petLooksLikeCoding(): boolean {
+    let seen: number = 0;
+    for (let i = this.messages.length - 1; i >= 0 && seen < 6; i--) {
+      const item: ChatItem = this.messages[i];
+      if (item.kind !== 'tool') {
+        continue;
+      }
+      seen += 1;
+      const name: string = item.toolName.toLowerCase();
+      if (name.indexOf('write') >= 0 || name.indexOf('edit') >= 0
+        || name.indexOf('patch') >= 0 || name.indexOf('bash') >= 0
+        || name.indexOf('shell') >= 0 || name.indexOf('apply') >= 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private themeTintLabel(): string {

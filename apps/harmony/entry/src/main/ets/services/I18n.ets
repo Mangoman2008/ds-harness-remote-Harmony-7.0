@@ -726,6 +726,16 @@ function buildEnglish(): Map<string, string> {
   map.set('连接诊断', 'Connection diagnostics');
   map.set('连接详情', 'Connection details');
   map.set('链路日志（已落盘，重启 App 也保留）', 'Link log (persisted; survives app restart)');
+  map.set('别催别催，这个活有点难', 'Don\'t rush me, this one is tricky');
+  map.set('等我捋捋这段代码', 'Let me untangle this code first');
+  map.set('正在敲代码，马上好', 'Typing code, almost there');
+  map.set('让我想想…', 'Let me think…');
+  map.set('再等等，马上就好了', 'Hang on, nearly done');
+  map.set('这个我得琢磨一下', 'I need to chew on this one');
+  map.set('你看一眼嘛，卡在确认上了', 'Take a look, I am stuck on a confirmation');
+  map.set('完工了！', 'Done!');
+  map.set('鱼娘待命中', 'Yu-niang standing by');
+  map.set('等你派活', 'Waiting for a task');
   map.set('鱼娘在干活', 'Mochi is working');
   map.set('鱼娘在待命（设置里可关掉）', 'Mochi is idle (can be turned off in settings)');
   // —— 对齐上游 0.6.9：隐藏离线主机 / 工作区路径与新建文件夹 / 发送防误触 / 交接卡片 / 配色与聊天排版 ——

@@ -3056,33 +3056,8 @@ struct Index {
    * 免得一直显示同一句像卡住了。台词都很短，气泡不会被撑大。
    */
   private petHint(): string {
-    const state: string = this.runtime.petState();
-    const tick: number = this.petTalkTick;
-    if (state === 'working') {
-      // 正在改代码（最近有写文件/跑命令）和只是“在想”分开说
-      if (this.petLooksLikeCoding()) {
-        const lines: string[] = [
-          this.tr('别催别催，这个活有点难'),
-          this.tr('等我捋捋这段代码'),
-          this.tr('正在敲代码，马上好')
-        ];
-        return lines[tick % lines.length];
-      }
-      const busy: string[] = [
-        this.tr('让我想想…'),
-        this.tr('再等等，马上就好了'),
-        this.tr('这个我得琢磨一下')
-      ];
-      return busy[tick % busy.length];
-    }
-    if (state === 'waiting') {
-      return this.tr('你看一眼嘛，卡在确认上了');
-    }
-    if (state === 'done') {
-      return this.tr('完工了！');
-    }
-    const idle: string[] = [this.tr('鱼娘待命中'), this.tr('等你派活')];
-    return idle[tick % idle.length];
+    // 台词由运行时统一决定（事件优先，其次状态 + 轮换），这里只做翻译
+    return this.tr(this.runtime.petLine(this.petTalkTick));
   }
 
   /** 最近两条工具调用里有没有“写代码/跑命令”，用来决定鱼娘说“别催”还是“让我想想”。 */

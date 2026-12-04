@@ -733,6 +733,7 @@ function buildEnglish(): Map<string, string> {
   map.set('再等等，马上就好了', 'Hang on, nearly done');
   map.set('这个我得琢磨一下', 'I need to chew on this one');
   map.set('你看一眼嘛，卡在确认上了', 'Take a look, I am stuck on a confirmation');
+  map.set('完工啦，好开心！', 'All done — yay!');
   map.set('完工了！', 'Done!');
   map.set('鱼娘待命中', 'Yu-niang standing by');
   map.set('等你派活', 'Waiting for a task');

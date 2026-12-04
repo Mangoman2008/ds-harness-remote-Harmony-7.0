@@ -520,6 +520,53 @@ export class AppRuntime {
   homeMascotImage: string = '';
   /** 桌宠「完成」动作只亮一会儿，记录时刻。 */
   petDoneAt: number = 0;
+  /** 鱼娘临时要说的话（事件触发，优先于状态台词），到期自动失效。 */
+  private petSpeech: string = '';
+  private petSpeechUntil: number = 0;
+
+  /** 让鱼娘说一句（事件驱动），ms 后回到状态台词。 */
+  sayPet(text: string, ms: number): void {
+    this.petSpeech = text;
+    this.petSpeechUntil = Date.now() + ms;
+  }
+
+  /** 鱼娘此刻该说的话：事件台词优先，其次按状态 + 轮换取一句。 */
+  petLine(tick: number): string {
+    if (this.petSpeech.length > 0 && Date.now() < this.petSpeechUntil) {
+      return this.petSpeech;
+    }
+    const state: string = this.petState();
+    if (state === 'working') {
+      return this.petLooksLikeCoding()
+        ? ['正在敲代码，马上好', '别催别催，这个活有点难', '等我捋捋这段代码'][tick % 3]
+        : ['让我想想…', '再等等，马上就好了', '这个我得琢磨一下'][tick % 3];
+    }
+    if (state === 'waiting') {
+      return '你看一眼嘛，卡在确认上了';
+    }
+    if (state === 'done') {
+      return '完工啦，好开心！';
+    }
+    return ['鱼娘待命中', '等你派活'][tick % 2];
+  }
+
+  /** 最近几条工具调用里有没有写代码/跑命令（决定鱼娘说“敲代码”还是“让我想想”）。 */
+  petLooksLikeCoding(): boolean {
+    let seen: number = 0;
+    for (let i = this.messages.length - 1; i >= 0 && seen < 6; i--) {
+      const item: ChatItem = this.messages[i];
+      if (item.kind !== 'tool') {
+        continue;
+      }
+      seen += 1;
+      const name: string = item.toolName.toLowerCase();
+      if (name.indexOf('write') >= 0 || name.indexOf('edit') >= 0 || name.indexOf('patch') >= 0
+        || name.indexOf('bash') >= 0 || name.indexOf('shell') >= 0 || name.indexOf('apply') >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
   /** 会话输入草稿（sessionId -> 文本）。 */
   drafts: Record<string, string> = {};
   /** 本地提示词库。 */
@@ -7917,6 +7964,16 @@ export class AppRuntime {
     // 步数：每次工具调用算一步，用于「本轮 12 步 · 1m20s」这样的摘要
     if (event.type.indexOf('tool/') === 0) {
       this.turnSteps += 1;
+      // 有工具开始跑：鱼娘立刻说「正在敲代码」之类的，比等状态轮换更有互动感
+      if (event.type === 'tool/call') {
+        const data: Record<string, Object> | undefined = asRecord(event.data);
+        const name: string = data === undefined ? '' : jsonStr(data, 'name',
+          jsonStr(data, 'toolName', '')).toLowerCase();
+        const coding: boolean = name.indexOf('write') >= 0 || name.indexOf('edit') >= 0
+          || name.indexOf('patch') >= 0 || name.indexOf('bash') >= 0
+          || name.indexOf('shell') >= 0 || name.indexOf('apply') >= 0;
+        this.sayPet(coding ? '正在敲代码，马上好' : '让我想想…', 6000);
+      }
     }
     this.messages = applySessionEvent(this.messages, event);
     if (event.type === 'user/message') {
@@ -7948,6 +8005,7 @@ export class AppRuntime {
         + (usage.length > 0 ? ' · ' + usage : '');
       this.turnStartedAt = 0;
       this.petDoneAt = Date.now();
+      this.sayPet('完工啦，好开心！', 7000);
       // 实况窗插播一条「完成」：手机锁屏/后台时胶囊直接亮绿，12 秒后回到常规轮播
       KeepAlive.pulseCapsule([
         '完成 · ' + (elapsed > 0 ? AppRuntime.durationText(elapsed) : '刚刚'),

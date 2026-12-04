@@ -9765,7 +9765,7 @@ struct Index {
                 })
               Text('·')
                 .fontSize(this.fs(10))
-                .fontColor('rgba(255,255,255,0.45)')
+                .fontColor('rgba(255,255,255,0.75)')
               Text(this.tr('撤回'))
                 .fontSize(this.fs(10))
                 .fontColor('#FFFFFF')
@@ -9780,23 +9780,24 @@ struct Index {
                 })
             }
             .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-            .backgroundColor('rgba(255,255,255,0.14)')
+            // 气泡颜色会随主题变（浅色主题下白底白字看不见），操作条统一用深底白字
+            .backgroundColor('rgba(0,0,0,0.32)')
             .borderRadius(7)
           }
           if (item.sendState === 'turn-steer') {
             Text(this.tr('已插队'))
               .fontSize(this.fs(10))
-              .fontColor('rgba(255,255,255,0.72)')
+              .fontColor('#FFFFFF')
               .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .backgroundColor('rgba(255,255,255,0.14)')
+              .backgroundColor('rgba(0,0,0,0.32)')
               .borderRadius(7)
           }
           if (item.sendState === 'withdrawn') {
             Text(this.tr('已撤回'))
               .fontSize(this.fs(10))
-              .fontColor('rgba(255,255,255,0.55)')
+              .fontColor('rgba(255,255,255,0.85)')
               .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .backgroundColor('rgba(0,0,0,0.18)')
+              .backgroundColor('rgba(0,0,0,0.26)')
               .borderRadius(7)
           }
           if (item.timestamp > 0) {

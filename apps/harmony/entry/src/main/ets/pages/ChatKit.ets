@@ -146,9 +146,10 @@ export struct ChatDock {
           action.onTap();
         })
       }, (action: DockAction) => 'dock:' + action.label)
-      TextInput({ text: this.value, placeholder: this.placeholder })
+      // 用 TextArea 自动长高（和主会话一致）：多行输入时胶囊变大，而不是把字滚走
+      TextArea({ text: this.value, placeholder: this.placeholder })
         .layoutWeight(1)
-        .height(ChatMetrics.dockButton)
+        .constraintSize({ minHeight: ChatMetrics.dockButton, maxHeight: 132 })
         .fontSize(14)
         .backgroundColor(this.inputBg)
         .fontColor(this.fg)

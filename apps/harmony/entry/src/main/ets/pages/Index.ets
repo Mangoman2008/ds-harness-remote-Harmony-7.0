@@ -149,6 +149,10 @@ struct Index {
   @State sessionsLoadFailed: boolean = false;
   @State messages: ChatItem[] = [];
   @State generating: boolean = false;
+  /** 思考时的「字符雨」两行（每 90ms 抖一次），像 Matrix 那样跳字。 */
+  @State thinkingRain: string[] = ['', ''];
+  private rainTimer: number = -1;
+  private rainTick: number = 0;
   @State currentSessionId: string = '';
   @State currentSessionTitle: string = '';
   @State connectedHostName: string = '';
@@ -600,6 +604,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.stopThinkingRain();
     if (this.waitTimer >= 0) {
       clearInterval(this.waitTimer);
       this.waitTimer = -1;
@@ -961,7 +966,14 @@ struct Index {
     this.historyHasMore = this.runtime.historyHasMore;
     this.loadingOlderHistory = this.runtime.loadingOlderHistory;
     this.messages = this.runtime.messages.slice();
-    this.generating = this.runtime.generating;
+    if (this.generating !== this.runtime.generating) {
+      this.generating = this.runtime.generating;
+      if (this.generating) {
+        this.startThinkingRain();
+      } else {
+        this.stopThinkingRain();
+      }
+    }
     this.currentSessionId = this.runtime.currentSessionId;
     this.currentSessionTitle = this.runtime.currentSessionTitle;
     this.infoMsg = '';
@@ -11057,24 +11069,18 @@ struct Index {
               // 只认 streaming 会出现「思考不动」；两个条件取或更稳）
               if ((item.streaming || this.generating) && item.text.length === 0
                 && item.reasoning.length > 0) {
-                // 正在思考、还没出正文：最后两行快速跑马灯（「脑子在飞转」的观感）
+                // 正在思考、还没出正文：黑客帝国式「字符雨」——字符随机跳动，
+                // 中间偶尔露出真实思考里的词，比机械横滚更像在运算。
                 Column({ space: 1 }) {
-                  Text(this.reasonLine(item.reasoning, 1))
-                    .fontSize(this.fs(11))
-                    .fontColor('#22D3EE')
-                    .fontFamily('monospace')
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.MARQUEE })
-                    .marqueeOptions({ start: true, step: 10, fromStart: true, delay: 0 })
-                    .width('100%')
-                  Text(this.reasonLine(item.reasoning, 2))
-                    .fontSize(this.fs(11))
-                    .fontColor(this.pal().text2)
-                    .fontFamily('monospace')
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.MARQUEE })
-                    .marqueeOptions({ start: true, step: 8, fromStart: true, delay: 0 })
-                    .width('100%')
+                  ForEach(this.thinkingRain, (rainLine: string, rainIndex: number) => {
+                    Text(rainLine)
+                      .fontSize(this.fs(11))
+                      .fontColor(rainIndex === 0 ? '#22D3EE' : 'rgba(34,211,238,0.55)')
+                      .fontFamily('monospace')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Clip })
+                      .width('100%')
+                  }, (rainLine: string, rainIndex: number) => 'rain:' + rainIndex)
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Start)
@@ -13613,6 +13619,61 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 思考时的字符雨：固定两行，每 90ms 随机换掉一部分字符。 */
+  private startThinkingRain(): void {
+    if (this.rainTimer >= 0) {
+      return;
+    }
+    this.refreshThinkingRain();
+    this.rainTimer = setInterval(() => {
+      this.refreshThinkingRain();
+    }, 90);
+  }
+
+  private stopThinkingRain(): void {
+    if (this.rainTimer >= 0) {
+      clearInterval(this.rainTimer);
+      this.rainTimer = -1;
+    }
+    this.thinkingRain = ['', ''];
+  }
+
+  /** 生成两行雨：大部分是随机符号，少量位置按真实思考文本滚动填充。 */
+  private refreshThinkingRain(): void {
+    const GLYPHS: string = '01ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎ';
+    const width: number = this.isLandscape ? 72 : 40;
+    const source: string = this.currentThinkingText();
+    this.rainTick = (this.rainTick + 3) % Math.max(1, source.length);
+    const lines: string[] = ['', ''];
+    for (let row = 0; row < 2; row++) {
+      let line: string = '';
+      for (let i = 0; i < width; i++) {
+        // 每行约 1/6 的位置显示真实文本（随时间往后挪），其余是随机符号
+        const useReal: boolean = source.length > 0 && (i + this.rainTick + row * 7) % 6 === 0;
+        if (useReal) {
+          const index: number = (this.rainTick + i + row * 11) % source.length;
+          line += source.charAt(index);
+        } else {
+          const pick: number = Math.floor(Math.random() * GLYPHS.length);
+          line += GLYPHS.charAt(pick);
+        }
+      }
+      lines[row] = line;
+    }
+    this.thinkingRain = lines;
+  }
+
+  /** 当前正在流式输出的那条助手消息的思考文本（没有就给空）。 */
+  private currentThinkingText(): string {
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const item: ChatItem = this.messages[i];
+      if (item.kind === 'assistant' && item.reasoning.length > 0) {
+        return item.reasoning.replace(/\s+/g, ' ');
+      }
+    }
+    return '';
   }
 
   /** 思考文本的倒数第 n 行（1 = 最后一行），只留尾部，给跑马灯用。 */

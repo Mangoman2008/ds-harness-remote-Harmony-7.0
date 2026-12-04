@@ -657,6 +657,15 @@ export class AppRuntime {
   }
 
   /** Persist and apply a new theme preference. */
+  /** 思考时是否用字符雨动效（关掉就是安静的静态思考文本）。 */
+  thinkAnim: boolean = true;
+
+  setThinkAnim(enabled: boolean): void {
+    this.thinkAnim = enabled;
+    this.store.saveThinkAnim(enabled);
+    this.notify();
+  }
+
   setPetEnabled(enabled: boolean): void {
     this.petEnabled = enabled;
     this.store.savePet(enabled);
@@ -873,6 +882,7 @@ export class AppRuntime {
       this.chatFontStep = this.store.loadChatFontStep();
       this.chatLeadingStep = this.store.loadChatLeadingStep();
       this.petEnabled = this.store.loadPet();
+      this.thinkAnim = this.store.loadThinkAnim();
     this.homeMascotEnabled = this.store.loadHomeMascot();
     this.homeMascotImage = this.store.loadHomeMascotImage();
       this.languageMode = this.store.loadLanguageMode();

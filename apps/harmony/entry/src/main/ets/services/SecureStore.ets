@@ -36,6 +36,8 @@ const KEY_COMPACT_HISTORY = 'dshremote.compactHistory.v1';
 const KEY_THEME_TINT = 'dshremote.themeTint.v1';
 /** 设备列表「隐藏离线」开关（对齐上游 0.6.9）。 */
 const KEY_HIDE_OFFLINE = 'dshremote.hideOffline.v1';
+/** 思考时的字符雨动效（关掉就显示静态思考文本）。 */
+const KEY_THINK_ANIM = 'dshremote.thinkAnim.v1';
 /** 聊天排版：字号档位 0 小 / 1 标准 / 2 大。 */
 const KEY_CHAT_FONT = 'dshremote.chatFont.v1';
 /** 聊天排版：行距档位 0 紧凑 / 1 标准 / 2 宽松。 */
@@ -974,6 +976,18 @@ export class SecureStore {
       this.putSync(KEY_PET, enabled ? '1' : '0');
     } catch (error) {
       logWarn('pet save failed');
+    }
+  }
+
+  loadThinkAnim(): boolean {
+    return this.getSync(KEY_THINK_ANIM, '1') === '1';
+  }
+
+  saveThinkAnim(enabled: boolean): void {
+    try {
+      this.putSync(KEY_THINK_ANIM, enabled ? '1' : '0');
+    } catch (error) {
+      logWarn('think anim save failed');
     }
   }
 

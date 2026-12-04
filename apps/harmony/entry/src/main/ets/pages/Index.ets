@@ -9181,6 +9181,29 @@ struct Index {
         .width('100%')
         .padding({ left: 18, right: 18, top: 4, bottom: 12 })
 
+        // —— 思考动效开关：不想被字符雨晃眼时可以关掉 ——
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text(this.tr('思考动效'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text3)
+            Text(this.runtime.thinkAnim ? this.tr('字符雨滚动') : this.tr('静态文字'))
+              .fontSize(this.fs(12))
+              .fontColor(this.pal().text2)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.runtime.thinkAnim })
+            .selectedColor('#4D6BFE')
+            .onChange((isOn: boolean) => {
+              this.runtime.setThinkAnim(isOn);
+              this.settingsRev = this.settingsRev + 1;
+              this.tapHaptic();
+            })
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 4, bottom: 12 })
+
         // —— 会话壁纸 ——
         Row({ space: 10 }) {
           Column({ space: 3 }) {
@@ -11088,7 +11111,8 @@ struct Index {
               // 只认 streaming 会出现「思考不动」；两个条件取或更稳）
               // 只要这轮还在跑、有思考文本，就用「解码」效果展示；不再要求正文为空
               // （正文往往一开始就有几个字，旧条件会立刻退回静态文本，看起来就是“不动”）
-              if ((item.streaming || this.generating) && item.reasoning.length > 0) {
+              if ((item.streaming || this.generating) && item.reasoning.length > 0
+                && this.runtime.thinkAnim) {
                 // 正在思考、还没出正文：黑客帝国式「字符雨」——字符随机跳动，
                 // 中间偶尔露出真实思考里的词，比机械横滚更像在运算。
                 Column({ space: 1 }) {

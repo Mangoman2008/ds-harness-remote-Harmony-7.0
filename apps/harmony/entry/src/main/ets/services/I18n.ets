@@ -733,6 +733,9 @@ function buildEnglish(): Map<string, string> {
   map.set('再等等，马上就好了', 'Hang on, nearly done');
   map.set('这个我得琢磨一下', 'I need to chew on this one');
   map.set('你看一眼嘛，卡在确认上了', 'Take a look, I am stuck on a confirmation');
+  map.set('思考动效', 'Thinking animation');
+  map.set('字符雨滚动', 'Scrolling glyph rain');
+  map.set('静态文字', 'Static text');
   map.set('收到，马上办！', 'Got it, on it!');
   map.set('哎呀，报错了…', 'Oops, that failed…');
   map.set('这个有点久，我盯着呢', 'This one is taking a while, I am watching it');

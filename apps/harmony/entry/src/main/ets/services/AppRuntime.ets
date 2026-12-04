@@ -969,6 +969,11 @@ export class AppRuntime {
     const rows: BotRow[] = parseBotRows(value);
     const pageCursor: Record<string, Object> | null = asRecord(value['cursor']) !== undefined
       ? asRecord(value['cursor']) as Record<string, Object> : null;
+    // 排查用：主机到底给了什么（空会话 vs 结构不认识，一眼可分）
+    const items: Object[] | undefined = asArray(value['items']);
+    LinkLog.write('bot', 'chat kind=' + this.botTargetKind + ' items=' + (items === undefined ? -1 : items.length)
+      + ' rows=' + rows.length + ' cursor=' + (pageCursor === null ? 'null' : 'set')
+      + (items !== undefined && items.length > 0 ? ' first=' + jsonStr(asRecord(items[0]) ?? {}, 'kind', '?') : ''));
     this.botRunningHost = asBool(value['running']) === true;
     this.applyBotRunning();
     this.botSpeaking = jsonStr(value, 'speaking', '');
@@ -1010,7 +1015,7 @@ export class AppRuntime {
       this.botRows = this.dedupeBotRows(this.botRows);
       this.botOlderLoaded = true;
       this.botCursor = pageCursor;
-      this.botHasMore = pageCursor !== null;
+      this.botHasMore = pageCursor !== null && this.botRows.length > 0;
     } else {
       // 新页补 seq：主机没给的行按下标补 1 起（整页替换，不会和别的页混）
       for (let i = 0; i < rows.length; i++) {

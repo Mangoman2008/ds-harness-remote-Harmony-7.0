@@ -164,6 +164,12 @@ struct Index {
   @State sessionSearchActive: boolean = false;
   /** 上下文占用百分比，0 表示未知。 */
   @State contextPercent: number = 0;
+  /** 智能体团队协作（以 Host 的 agentTeam 投影为准）。 */
+  @State uiAgentTeamChecked: boolean = false;
+  @State uiAgentTeamSupported: boolean = false;
+  @State uiAgentTeamEnabled: boolean = false;
+  @State uiAgentTeamToggling: boolean = false;
+  @State uiAgentTeamMembers: number = 0;
   /** 这条连接的数据面：'' | 'lan' | 'p2p' | 'turn' | 'relay'。 */
   @State connectedTransport: string = '';
   /** 已选好、还没发出去的图片。 */
@@ -952,6 +958,11 @@ struct Index {
     this.currentSessionTitle = this.runtime.currentSessionTitle;
     this.infoMsg = '';
     this.contextPercent = this.runtime.contextPercent;
+    this.uiAgentTeamChecked = this.runtime.agentTeamChecked;
+    this.uiAgentTeamSupported = this.runtime.agentTeamSupported;
+    this.uiAgentTeamEnabled = this.runtime.agentTeamEnabled;
+    this.uiAgentTeamToggling = this.runtime.agentTeamToggling;
+    this.uiAgentTeamMembers = this.runtime.agentTeamMembers;
     this.connectedTransport = this.runtime.transportLabel;
     this.connectStage = this.runtime.connectStage;
     // 重连文案原来只用于给状态点染色，用户看不到「几秒后重连第几次」。
@@ -6471,6 +6482,8 @@ struct Index {
             this.runtime.refreshModelCatalog();
           }
           this.runtime.refreshPermissionState();
+          // 打开面板时重读一次投影：智能体团队开关以 Host 为准（重连后也走这里补回）。
+          this.runtime.refreshProjections().catch(() => undefined);
           // 先把键盘收掉，否则会话设置底部（壁纸/连接状态）会被输入法挡住
           try {
             this.getUIContext().getFocusController().clearFocus();
@@ -6501,7 +6514,9 @@ struct Index {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.pal().text)
               .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              // 名字太长不截断，放不下就自己滚（比「…」更有信息量，也不会挤压右侧按钮）
+              .textOverflow({ overflow: TextOverflow.MARQUEE })
+              .marqueeOptions({ start: true, step: 2, fromStart: true, delay: 1500 })
               .constraintSize({ maxWidth: this.headerTitleCap() })
             if (!this.compactHeader()) {
               Text(this.tr('切换'))
@@ -8900,6 +8915,37 @@ struct Index {
         .width('100%')
         .padding({ left: 18, right: 18, top: 4, bottom: 12 })
 
+        // —— 智能体团队协作：状态以 Host 投影为准，不支持就置灰写明 ——
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text(this.tr('智能体团队协作'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text3)
+            Text(this.agentTeamStatusText())
+              .fontSize(this.fs(12))
+              .fontColor(this.uiAgentTeamSupported ? this.pal().text2 : this.pal().text3)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.uiAgentTeamEnabled })
+            .selectedColor('#4D6BFE')
+            .enabled(this.uiAgentTeamSupported && this.uiAgentTeamChecked
+              && !this.uiAgentTeamToggling)
+            .opacity(this.uiAgentTeamSupported ? 1 : 0.45)
+            .onChange((isOn: boolean) => {
+              this.tapHaptic();
+              this.runtime.setAgentTeamEnabled(isOn).then((reason: string) => {
+                // 不管成败都按运行时状态重建面板：失败时开关要回到 Host 的真实值。
+                this.settingsRev = this.settingsRev + 1;
+                if (reason.length > 0) {
+                  promptAction.showToast({ message: this.tr('切换失败：') + reason });
+                }
+              }).catch(() => undefined);
+            })
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 4, bottom: 12 })
+
         // —— 上下文 ——
         Row({ space: 10 }) {
           Column({ space: 3 }) {
@@ -9159,6 +9205,25 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 智能体团队行文案：检查中 / 主机不支持 / 开关状态（名字册条数）。 */
+  private agentTeamStatusText(): string {
+    if (!this.uiAgentTeamChecked) {
+      return this.tr('读取中…');
+    }
+    if (!this.uiAgentTeamSupported) {
+      return this.tr('主机不支持');
+    }
+    if (this.uiAgentTeamToggling) {
+      return this.tr('正在切换…');
+    }
+    if (!this.uiAgentTeamEnabled) {
+      return this.tr('已关闭');
+    }
+    return this.uiAgentTeamMembers > 0
+      ? this.tr('已开启') + ' · ' + this.uiAgentTeamMembers + this.tr(' 个成员')
+      : this.tr('已开启');
   }
 
   /** 面板里的模型行文案：provider/model @effort。 */

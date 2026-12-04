@@ -756,6 +756,14 @@ function buildEnglish(): Map<string, string> {
   map.set('琥珀', 'Amber');
   map.set('樱粉', 'Sakura');
 
+  // —— 智能体团队协作（对齐上游 0.6.9 的 agentTeams/setEnabled）——
+  map.set('智能体团队协作', 'Agent collaboration');
+  map.set('主机不支持', 'Not supported by this host');
+  map.set('正在切换…', 'Switching…');
+  map.set('已关闭', 'Off');
+  map.set('已开启', 'On');
+  map.set(' 个成员', ' members');
+
   return map;
 }
 

@@ -47,6 +47,22 @@ export class DirectoryEntry {
   size: number = 0;
 }
 
+/**
+ * 会话的智能体团队投影（`agentTeam`）。
+ *
+ * 上游 0.6.9 的开关状态就取投影里的 `enabled`：Host 在投影里给出布尔值才认为
+ * 支持切换；缺这个字段的旧 Host 只能按「不支持」处理，不伪造开关。
+ */
+export class HostAgentTeamState {
+  /** Host 是否支持切换（投影里有 boolean enabled）。 */
+  supported: boolean = false;
+  enabled: boolean = false;
+  /** 团队名册条数（没有团队时为 0）。 */
+  members: number = 0;
+  /** 任务板条数。 */
+  tasks: number = 0;
+}
+
 /** 主机上的一个技能（`skills/list` item）。 */
 export class HostSkill {
   name: string = '';
@@ -441,6 +457,33 @@ export class HarnessAlphaClient {
 
   gitReviewSupported(): boolean {
     return this.supportsWorkspaceGit;
+  }
+
+  /**
+   * 读会话的智能体团队投影（`agentTeam`），探测 Host 是否支持协作开关。
+   *
+   * 与上游 0.6.9 对齐：开关状态就是投影里的 `enabled`。老 Host（例如 dsh 0.2.2-rc.1）
+   * 的团队投影没有 `enabled`，`agentTeams/setEnabled` 也不可用，此时按「不支持」处理，
+   * 不伪造开关。投影读取失败会照常抛给调用方，由界面决定怎么提示。
+   */
+  async agentTeamState(sessionId: string): Promise<HostAgentTeamState> {
+    if (sessionId.length === 0) {
+      return new HostAgentTeamState();
+    }
+    const raw: Record<string, Object> = await this.sessionProjections(sessionId);
+    return parseAgentTeamState(raw);
+  }
+
+  /**
+   * 开关智能体团队协作。参数与上游 client-core 一致：
+   * `agentTeams/setEnabled` + `{ agentId, enabled }`（agentId 就是会话 id）。
+   */
+  async setAgentTeamEnabled(sessionId: string, enabled: boolean): Promise<void> {
+    if (sessionId.trim().length === 0) {
+      throw new RemoteGatewayError('INVALID_MESSAGE', 'Invalid agent team toggle parameters.');
+    }
+    await this.callValue('agentTeams/setEnabled', { 'agentId': sessionId, 'enabled': enabled });
+    logInfo('agentTeams/setEnabled ok -> ' + (enabled ? 'on' : 'off'));
   }
 
   /** 工作区改动清单（相对会话工作区根）。 */
@@ -1720,6 +1763,30 @@ function stringListOf(value: Object | undefined): string[] {
     }
   }
   return out;
+}
+
+/**
+ * 从 `session/projections` 的返回值里解析智能体团队状态。
+ * 形状：`{ values: { agentTeam: { enabled, members, tasks } } }`（部分 Host 直接平铺）。
+ */
+export function parseAgentTeamState(value: Record<string, Object>): HostAgentTeamState {
+  const state: HostAgentTeamState = new HostAgentTeamState();
+  const values: Record<string, Object> | undefined = asRecord(value['values']);
+  const source: Record<string, Object> = values !== undefined ? values : value;
+  const team: Record<string, Object> | undefined = asRecord(source['agentTeam']);
+  if (team === undefined) {
+    return state;
+  }
+  const enabledRaw: Object | undefined = team['enabled'];
+  if (typeof enabledRaw === 'boolean') {
+    state.supported = true;
+    state.enabled = enabledRaw;
+  }
+  const members: Object[] | undefined = asArray(team['members']);
+  state.members = members !== undefined ? members.length : 0;
+  const tasks: Object[] | undefined = asArray(team['tasks']);
+  state.tasks = tasks !== undefined ? tasks.length : 0;
+  return state;
 }
 
 function delay(ms: number): Promise<void> {

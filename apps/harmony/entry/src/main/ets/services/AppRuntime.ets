@@ -22,7 +22,8 @@ import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
   DirectoryEntry, DirectoryListing, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
-  HarnessWorkspaceSnapshot, HistoryPage, PromptImagePart, PromptFilePart } from '../net/HarnessClient';
+  HarnessWorkspaceSnapshot, HistoryPage, PromptImagePart, PromptFilePart,
+  HostAgentTeamState, parseAgentTeamState } from '../net/HarnessClient';
 import { PickedFile } from './FilePicker';
 import { explainError, ErrorExplanation } from './ErrorText';
 import { ReplayVerdict, classifyPending } from './ReplayPolicy';
@@ -380,6 +381,17 @@ export class AppRuntime {
   searchResults: HarnessRemoteSession[] | undefined = undefined;
   /** 当前会话的上下文占用百分比（0 表示未知）。 */
   contextPercent: number = 0;
+  /**
+   * 智能体团队协作（对齐上游 0.6.9）：以 Host 的 `agentTeam` 投影为准。
+   * checked=false 表示还没探测完（面板显示「读取中…」），不要当成不支持。
+   */
+  agentTeamChecked: boolean = false;
+  agentTeamSupported: boolean = false;
+  agentTeamEnabled: boolean = false;
+  agentTeamMembers: number = 0;
+  agentTeamTasks: number = 0;
+  /** 切换请求在飞：面板上的开关先禁用，避免连点。 */
+  agentTeamToggling: boolean = false;
   /** 当前会话的权限预设；空表示未从主机读到。 */
   permissionPreset: string = '';
   /** 主机上可切换的权限预设名（来自 /permission 回执，拿不到用内置三项）。 */
@@ -4238,13 +4250,79 @@ export class AppRuntime {
       // 主机返回 { asOfSeq, values }；上下文占用在 values 里，键名随版本可能不同，
       // 因此这里按「任何带 percent 的对象」扫描，取第一个有效值。
       const raw: Record<string, Object> = await harness.sessionProjections(sessionId);
+      if (this.currentSessionId !== sessionId) {
+        return;
+      }
       const values: Record<string, Object> | undefined = asRecord(raw['values']);
       const percent: number = values !== undefined ? findPercent(values) : findPercent(raw);
       this.contextPercent = percent > 0 ? percent : 0;
+      // 智能体团队状态和上下文同一份投影：支持时读回 enabled，老 Host 只有「不支持」。
+      this.applyAgentTeamState(parseAgentTeamState(raw));
       this.notify();
     } catch (error) {
       // 投影是锦上添花，失败不打扰用户。
       logWarn('projections unavailable');
+    }
+  }
+
+  /** 把 Host 的 agentTeam 投影落到运行时状态（UI 从这里镜像）。 */
+  private applyAgentTeamState(state: HostAgentTeamState): void {
+    this.agentTeamChecked = true;
+    this.agentTeamSupported = state.supported;
+    this.agentTeamEnabled = state.supported ? state.enabled : false;
+    this.agentTeamMembers = state.members;
+    this.agentTeamTasks = state.tasks;
+  }
+
+  /** 会话切换/断线时清空团队协作状态，避免把上一台主机的开关带到下一个会话。 */
+  private resetAgentTeamState(): void {
+    this.agentTeamChecked = false;
+    this.agentTeamSupported = false;
+    this.agentTeamEnabled = false;
+    this.agentTeamMembers = 0;
+    this.agentTeamTasks = 0;
+    this.agentTeamToggling = false;
+  }
+
+  /**
+   * 切换当前会话的智能体团队协作（上游 0.6.9 的 `agentTeams/setEnabled`）。
+   * 成功返回空串；失败返回 Host 的真实原因，由界面直接 toast。
+   */
+  async setAgentTeamEnabled(enabled: boolean): Promise<string> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const sessionId: string = this.currentSessionId;
+    if (harness === undefined || sessionId.length === 0) {
+      return '尚未连接主机';
+    }
+    if (this.agentTeamToggling) {
+      return '正在切换，稍等';
+    }
+    if (!this.agentTeamSupported) {
+      return '主机不支持智能体团队协作';
+    }
+    const previous: boolean = this.agentTeamEnabled;
+    this.agentTeamToggling = true;
+    this.notify();
+    try {
+      await harness.setAgentTeamEnabled(sessionId, enabled);
+      if (this.currentSessionId !== sessionId) {
+        this.agentTeamToggling = false;
+        return '';
+      }
+      // 先乐观落到界面，再以 Host 投影为准重新读一次（重连/重开面板也会读）。
+      this.agentTeamEnabled = enabled;
+      this.agentTeamToggling = false;
+      this.errorMsg = '';
+      this.notify();
+      this.refreshProjections().catch(() => undefined);
+      return '';
+    } catch (error) {
+      const reason: string = errorMessage(error);
+      this.agentTeamToggling = false;
+      this.agentTeamEnabled = previous;
+      this.errorMsg = reason;
+      this.notify();
+      return reason;
     }
   }
 
@@ -5777,6 +5855,8 @@ export class AppRuntime {
     title: string): Promise<void> {
     this.currentSessionId = sessionId;
     this.currentSessionTitle = title;
+    // 换会话先清掉上一个会话的团队协作状态，等新会话的投影回来再填。
+    this.resetAgentTeamState();
     // 换会话先清翻页游标：列表刚重建时可能触发 onReachStart，拿着上一个会话的 seq 去翻页
     // 会被主机拒（session/page ... is past cursor）——那是最典型的串会话。
     this.historyHasMore = false;
@@ -5856,6 +5936,7 @@ export class AppRuntime {
     this.sessions = [];
     this.messages = [];
     this.generating = false;
+    this.resetAgentTeamState();
     if (harness !== undefined) {
       const closing: Promise<void> = harness.close(false);
       closing.catch((error: Error) => {

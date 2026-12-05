@@ -4573,9 +4573,11 @@ export class AppRuntime {
     try {
       const found: HarnessRemoteSession[] = await harness.sessionSearch(trimmed);
       this.searchResults = found;
+      LinkLog.write('search', '主机搜索「' + trimmed + '」→ ' + found.length + ' 条');
     } catch (error) {
       this.searchResults = [];
       this.errorMsg = errorMessage(error);
+      LinkLog.write('search', '主机搜索「' + trimmed + '」失败: ' + errorMessage(error));
     }
     this.notify();
   }

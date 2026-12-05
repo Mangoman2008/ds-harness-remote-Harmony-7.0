@@ -4559,6 +4559,9 @@ export class AppRuntime {
   }
 
   /** 全文搜索会话；空字符串表示退出搜索。 */
+  /** 主机是否明确不支持会话索引（session-query disabled）；不支持就不再反复试探。 */
+  sessionSearchHostDisabled: boolean = false;
+
   async searchSessions(query: string): Promise<void> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     const trimmed: string = query.trim();
@@ -4567,7 +4570,10 @@ export class AppRuntime {
       this.notify();
       return;
     }
-    if (harness === undefined) {
+    if (harness === undefined || this.sessionSearchHostDisabled) {
+      // 主机没开索引时不必再发 RPC：客户端按标题/工作区本地过滤即可
+      this.searchResults = [];
+      this.notify();
       return;
     }
     try {
@@ -4576,8 +4582,15 @@ export class AppRuntime {
       LinkLog.write('search', '主机搜索「' + trimmed + '」→ ' + found.length + ' 条');
     } catch (error) {
       this.searchResults = [];
-      this.errorMsg = errorMessage(error);
-      LinkLog.write('search', '主机搜索「' + trimmed + '」失败: ' + errorMessage(error));
+      const text: string = errorMessage(error);
+      // 主机把索引关掉时（openAt: never）错误是固定的：记一次日志、之后安安静静走本地
+      if (text.indexOf('session search is disabled') >= 0) {
+        this.sessionSearchHostDisabled = true;
+        LinkLog.write('search', '主机未开启会话索引，改为本地按标题搜索');
+      } else {
+        this.errorMsg = text;
+        LinkLog.write('search', '主机搜索「' + trimmed + '」失败: ' + text);
+      }
     }
     this.notify();
   }

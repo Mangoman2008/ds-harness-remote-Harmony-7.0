@@ -8071,7 +8071,7 @@ struct Index {
       .width('100%')
       .padding({ left: 18, right: 18, top: 16, bottom: 12 })
       Row({ space: 8 }) {
-        TextInput({ text: this.sessionSearchInput, placeholder: this.tr('搜索会话…') })
+        TextInput({ text: this.sessionSearchInput, placeholder: this.tr('搜索会话名称…') })
           .layoutWeight(1)
           .height(36)
           .fontSize(this.fs(13))

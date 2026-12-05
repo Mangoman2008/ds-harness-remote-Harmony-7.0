@@ -3662,6 +3662,15 @@ export class AppRuntime {
     this.setBusy(true);
     this.errorMsg = '';
     this.notify();
+    // 子会话（origin === 'subagent'）必须先登记父会话：主机只接受 durable parent 寻址，
+    // 否则 session/follow 直接报「subagent Sessions require their durable parent address」
+    for (const session of this.sessions) {
+      if (session.sessionId === sessionId) {
+        harness.rememberSessionParent(sessionId,
+          session.origin === 'subagent' ? session.parentSessionId : '');
+        break;
+      }
+    }
     try {
       let title: string = '';
       for (const session of this.sessions) {

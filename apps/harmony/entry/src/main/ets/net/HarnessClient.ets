@@ -138,6 +138,12 @@ export class HarnessRemoteSession {
   turns: number = 0;
   /** Projected context pressure in percent of the context window; 0 when unknown. */
   contextPercent: number = 0;
+  /**
+   * 'subagent' 表示这是某个父会话派生的子会话：打开它必须用「durable parent address」，
+   * 直接拿 sessionId 调 session/follow 会被主机拒绝（session/agent-busy）。
+   */
+  origin: string = '';
+  parentSessionId: string = '';
 }
 
 /** One aggregated frame delivered to the UI reducer. */
@@ -1208,7 +1214,7 @@ export class HarnessAlphaClient {
   async sessionPage(sessionId: string, beforeSeq: number, maxMessages: number): Promise<HistoryPage> {
     const cursor: number | undefined = this.followCursors.get(sessionId);
     const throughSeq: number = cursor !== undefined ? cursor : beforeSeq;
-    const address: Record<string, Object> = { 'kind': 'session', 'sessionId': sessionId };
+    const address: Record<string, Object> = this.sessionAddress(sessionId, this.followParentOf(sessionId));
     const request: Record<string, Object> = {
       'address': address,
       'throughSeq': throughSeq,
@@ -1264,6 +1270,40 @@ export class HarnessAlphaClient {
     return page;
   }
 
+  /** 子会话 → 父会话 id（打开会话前由运行时登记，见 rememberSessionParent）。 */
+  private sessionParents: Map<string, string> = new Map<string, string>();
+
+  rememberSessionParent(sessionId: string, parentSessionId: string): void {
+    if (sessionId.length === 0) {
+      return;
+    }
+    if (parentSessionId.length > 0) {
+      this.sessionParents.set(sessionId, parentSessionId);
+    } else {
+      this.sessionParents.delete(sessionId);
+    }
+  }
+
+  private followParentOf(sessionId: string): string {
+    const parent: string | undefined = this.sessionParents.get(sessionId);
+    return parent === undefined ? '' : parent;
+  }
+
+  /** 官方 SessionAddress：子会话必须经由父会话寻址，直接用 sessionId 会被拒。 */
+  private sessionAddress(sessionId: string, parentSessionId: string): Record<string, Object> {
+    if (parentSessionId.length === 0) {
+      const plain: Record<string, Object> = { 'kind': 'session', 'sessionId': sessionId };
+      return plain;
+    }
+    const sub: Record<string, Object> = {
+      'kind': 'subagent',
+      'parentSessionId': parentSessionId,
+      'childSessionId': sessionId,
+      'mode': 'unknown'
+    };
+    return sub;
+  }
+
   private async openFollow(sessionId: string, maxMessages: number, generation: number): Promise<HistoryPage> {
     logInfo('openFollow sessionId=' + sessionId + ' maxMessages=' + maxMessages);
     let firstFrameResolve: ((value: Object) => void) | undefined = undefined;
@@ -1309,7 +1349,7 @@ export class HarnessAlphaClient {
         this.emitStreamFailure(error);
       }
     };
-    const address: Record<string, Object> = { 'kind': 'session', 'sessionId': sessionId };
+    const address: Record<string, Object> = this.sessionAddress(sessionId, this.followParentOf(sessionId));
     const request: Record<string, Object> = {
       'address': address,
       'maxMessages': maxMessages
@@ -1914,6 +1954,8 @@ function normalizeSession(value: Object): HarnessRemoteSession | undefined {
   session.blank = blank;
   session.title = jsonStr(root, 'title', '');
   session.cwd = jsonStr(root, 'cwd', '');
+  session.origin = jsonStr(root, 'origin', '');
+  session.parentSessionId = jsonStr(root, 'parentSessionId', '');
   const projections: Record<string, Object> | undefined = asRecord(root['projections']);
   const values: Record<string, Object> | undefined = projections !== undefined
     ? asRecord(projections['values']) : undefined;

@@ -2266,9 +2266,32 @@ struct Index {
     return this.pinnedIds.includes(sessionId);
   }
 
+  /**
+   * 搜索用哪批会话：优先主机返回的结果；主机没给（或该主机不支持 session/search）时，
+   * 退化成在本地会话列表里按标题 / 工作区名过滤 —— 不能让搜索框敲了字什么都不变。
+   */
+  private searchBaseSessions(): HarnessRemoteSession[] {
+    if (this.sessionSearchResults.length > 0) {
+      return this.sessionSearchResults;
+    }
+    const query: string = this.sessionSearchInput.trim().toLowerCase();
+    if (query.length === 0) {
+      return this.sessions;
+    }
+    const hits: HarnessRemoteSession[] = [];
+    for (const session of this.sessions) {
+      const title: string = session.title.toLowerCase();
+      const workspace: string = session.cwd.toLowerCase();
+      if (title.indexOf(query) >= 0 || workspace.indexOf(query) >= 0) {
+        hits.push(session);
+      }
+    }
+    return hits;
+  }
+
   private visibleSessions(): HarnessRemoteSession[] {
     const base: HarnessRemoteSession[] = this.sessionSearchActive
-      ? this.sessionSearchResults : this.sessions;
+      ? this.searchBaseSessions() : this.sessions;
     const list: HarnessRemoteSession[] = [];
     for (const session of base) {
       // 归档的会话默认不进列表；搜索时照常给结果，别让搜到的会话凭空消失

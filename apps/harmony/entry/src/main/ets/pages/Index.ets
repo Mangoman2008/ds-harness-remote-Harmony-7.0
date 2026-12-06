@@ -2928,19 +2928,16 @@ struct Index {
                 playMode: PlayMode.Alternate
               })
           }
-          // 台词只在这里显示，但沿用原来那颗气泡的字体与配色：
-          // fs(11) + 主文字色，浅底 + 圆角 + 细边，看起来还是“气泡”而不是裸文字
+          // 台词只在这里显示，用原来那颗气泡的字体配色（fs(11) + 主文字色），
+          // 不再给文字套第二层气泡
           if (this.petTalkLine().length > 0) {
+            // 用回原来桌宠气泡里的字体配色：小一号、次要灰（和截图里那版一致）
             Text(this.petTalkLine())
-              .fontSize(this.fs(11))
-              .fontColor(this.pal().text)
+              .fontSize(10)
+              .fontColor(this.pal().text3)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: 128 })
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-              .backgroundColor(this.pal().inputBg)
-              .borderRadius(14)
-              .border({ width: 1, color: this.pal().border })
           }
         }
         .padding({ left: 8, right: 10, top: 4, bottom: 4 })

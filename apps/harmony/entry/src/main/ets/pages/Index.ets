@@ -2928,15 +2928,19 @@ struct Index {
                 playMode: PlayMode.Alternate
               })
           }
-          // 台词只在这里显示（不再在桌宠上方另起一颗气泡）：
-          // 有临时台词（petQuip）优先，否则用随活动变化的 petHint
+          // 台词只在这里显示，但沿用原来那颗气泡的字体与配色：
+          // fs(11) + 主文字色，浅底 + 圆角 + 细边，看起来还是“气泡”而不是裸文字
           if (this.petTalkLine().length > 0) {
             Text(this.petTalkLine())
-              .fontSize(11)
+              .fontSize(this.fs(11))
               .fontColor(this.pal().text)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: 120 })
+              .constraintSize({ maxWidth: 128 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.pal().inputBg)
+              .borderRadius(14)
+              .border({ width: 1, color: this.pal().border })
           }
         }
         .padding({ left: 8, right: 10, top: 4, bottom: 4 })

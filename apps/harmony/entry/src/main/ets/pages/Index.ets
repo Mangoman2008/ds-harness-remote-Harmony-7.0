@@ -7416,7 +7416,7 @@ struct Index {
           }
           .width('100%')
           .justifyContent(FlexAlign.Center)
-          .margin({ bottom: 96 })
+          .margin({ bottom: 6 })
         }
 
       Column({ space: 8 }) {

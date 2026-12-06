@@ -2913,19 +2913,7 @@ struct Index {
   PetWidget() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column({ space: 4 }) {
-        if (this.petQuip.length > 0) {
-          Text(this.petQuip)
-            .fontSize(this.fs(11))
-            .fontColor(this.pal().text)
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            // 和会话气泡用同一个底色与圆角，透明观感一致
-            .backgroundColor(this.pal().inputBg)
-            .borderRadius(14)
-            .border({ width: 1, color: this.pal().border })
-            .shadow({ radius: 10, color: 'rgba(0,0,0,0.12)', offsetX: 0, offsetY: 3 })
-            .margin({ right: 6 })
-        }
-      Row({ space: 4 }) {
+      Row({ space: 6 }) {
           if (PetPack.ready() && this.petAnim.length > 0) {
             this.PetSprite()
           } else {
@@ -2940,10 +2928,15 @@ struct Index {
                 playMode: PlayMode.Alternate
               })
           }
-          if (this.petHint().length > 0) {
-            Text(this.petHint())
-              .fontSize(10)
-              .fontColor(this.pal().text3)
+          // 台词只在这里显示（不再在桌宠上方另起一颗气泡）：
+          // 有临时台词（petQuip）优先，否则用随活动变化的 petHint
+          if (this.petTalkLine().length > 0) {
+            Text(this.petTalkLine())
+              .fontSize(11)
+              .fontColor(this.pal().text)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 120 })
           }
         }
         .padding({ left: 8, right: 10, top: 4, bottom: 4 })
@@ -3082,6 +3075,14 @@ struct Index {
    * 鱼娘说的话：按当前活动给不同台词，并且每 4 秒轮换一句，
    * 免得一直显示同一句像卡住了。台词都很短，气泡不会被撑大。
    */
+  /** 桌宠气泡里显示的那一句：临时台词优先，其次按活动状态。 */
+  private petTalkLine(): string {
+    if (this.petQuip.length > 0) {
+      return this.petQuip;
+    }
+    return this.petHint();
+  }
+
   private petHint(): string {
     // 台词由运行时统一决定（事件优先，其次状态 + 轮换），这里只做翻译
     return this.tr(this.runtime.petLine(this.petTalkTick));

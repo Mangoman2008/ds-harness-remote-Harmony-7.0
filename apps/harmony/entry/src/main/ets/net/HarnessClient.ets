@@ -301,10 +301,18 @@ export class HarnessAlphaClient {
    * 指定 workspaceId 时由 Host 决定路径。
    */
   async sessionCreate(cwd: string, workspaceId: string = ''): Promise<string> {
+    const trimmedWorkspaceId: string = workspaceId.trim();
+    const trimmedCwd: string = cwd.trim();
+    // 借上游 0.6.10 的校验：两个都空时直接报错，别把空 cwd 发给主机
+    // （主机可能因此建出一个没有工作区的怪会话）
+    if (trimmedWorkspaceId.length === 0 && trimmedCwd.length === 0) {
+      throw new RemoteGatewayError('INVALID_MESSAGE',
+        'A workspaceId or explicit workspace cwd is required to create a session.');
+    }
     const request: Record<string, Object> = {};
-    if (workspaceId.length > 0) {
-      request['workspaceId'] = workspaceId;
-    } else if (cwd.length > 0) {
+    if (trimmedWorkspaceId.length > 0) {
+      request['workspaceId'] = trimmedWorkspaceId;
+    } else {
       request['cwd'] = cwd;
     }
     const args: Record<string, Object> = { 'request': request };

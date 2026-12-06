@@ -3624,6 +3624,14 @@ export class AppRuntime {
       const workspaceId: string = this.selectedWorkspaceId;
       logInfo('session/create workspace=' + (workspaceId.length > 0 ? workspaceId : '(cwd)')
         + ' cwd=' + (cwd.length > 0 ? cwd : '(empty)'));
+      // 借上游 0.6.10 的校验：工作区与 cwd 都空时不要再往主机发（会建出没有工作区的野会话），
+      // 给用户一句能看懂的话，而不是把主机的英文错误弹出来
+      if (cwd.trim().length === 0 && workspaceId.trim().length === 0) {
+        this.errorMsg = '先选一个工作区，再新建会话';
+        this.setBusy(false);
+        this.notify();
+        return;
+      }
       const sessionId: string = await harness.sessionCreate(cwd, workspaceId);
       logInfo('session/create -> ' + sessionId);
       this.currentSessionId = sessionId;

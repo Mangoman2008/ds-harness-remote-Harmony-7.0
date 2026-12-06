@@ -7114,57 +7114,6 @@ struct Index {
       .height('100%')
 
 
-      // 轮次导航：↑ 上一轮 / ↓ 下一轮 + 当前位置与上一轮用量（对齐 dsh-Go 的轮次导航）
-      // 键盘弹起时整块隐藏：它会被输入坞压住，只露出一条白边和小箭头（真机上很难看）
-      if (this.runtime.userTurnIndexes().length > 1 && !this.keyboardVisible) {
-        Row({ space: 6 }) {
-          Text('↑')
-            .fontSize(13)
-            .fontColor(this.pal().text2)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .onClick(() => {
-              this.jumpTurn(-1);
-            })
-          Text(this.turnPillText())
-            .fontSize(11)
-            .fontColor(this.pal().text3)
-            .maxLines(1)
-            .onClick(() => {
-              this.stickToBottom = false;
-            })
-          Text('↓')
-            .fontSize(13)
-            .fontColor(this.pal().text2)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .onClick(() => {
-              this.jumpTurn(1);
-            })
-        }
-        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-        .backgroundColor(this.pal().card)
-        .borderRadius(14)
-        .border({ width: 1, color: this.pal().border })
-        .margin({ bottom: 4 })
-      }
-      if (!this.stickToBottom && !this.keyboardVisible) {
-        Row() {
-          Text('↓ ' + this.tr('回到最新'))
-            .fontSize(12)
-            .fontColor(this.pal().text2)
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor(this.pal().card)
-            .borderRadius(14)
-            .border({ width: 1, color: this.pal().border })
-            .shadow({ radius: 10, color: 'rgba(0,0,0,0.12)', offsetX: 0, offsetY: 2 })
-            .onClick(() => {
-              this.stickToBottom = true;
-              this.scrollChatToBottom();
-            })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .margin({ bottom: 96 })
-      }
       // 半折悬停（桌面立着那种）：输入坞限制在下半屏，上半留给消息，中间那道间隔就是铰链
       if (this.foldState === 'half') {
         Column() {
@@ -7417,6 +7366,59 @@ struct Index {
   @Builder
   ComposerDock() {
     Column() {
+      // 轮次导航 / 回到最新：放进输入坞自己的 Column，布局上不会与输入框重叠
+        // 轮次导航：↑ 上一轮 / ↓ 下一轮 + 当前位置与上一轮用量（对齐 dsh-Go 的轮次导航）
+        // 键盘弹起时整块隐藏：它会被输入坞压住，只露出一条白边和小箭头（真机上很难看）
+        if (this.runtime.userTurnIndexes().length > 1 && !this.keyboardVisible) {
+          Row({ space: 6 }) {
+            Text('↑')
+              .fontSize(13)
+              .fontColor(this.pal().text2)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.jumpTurn(-1);
+              })
+            Text(this.turnPillText())
+              .fontSize(11)
+              .fontColor(this.pal().text3)
+              .maxLines(1)
+              .onClick(() => {
+                this.stickToBottom = false;
+              })
+            Text('↓')
+              .fontSize(13)
+              .fontColor(this.pal().text2)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.jumpTurn(1);
+              })
+          }
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .backgroundColor(this.pal().card)
+          .borderRadius(14)
+          .border({ width: 1, color: this.pal().border })
+          .margin({ bottom: 4 })
+        }
+        if (!this.stickToBottom && !this.keyboardVisible) {
+          Row() {
+            Text('↓ ' + this.tr('回到最新'))
+              .fontSize(12)
+              .fontColor(this.pal().text2)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .backgroundColor(this.pal().card)
+              .borderRadius(14)
+              .border({ width: 1, color: this.pal().border })
+              .shadow({ radius: 10, color: 'rgba(0,0,0,0.12)', offsetX: 0, offsetY: 2 })
+              .onClick(() => {
+                this.stickToBottom = true;
+                this.scrollChatToBottom();
+              })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .margin({ bottom: 96 })
+        }
+
       Column({ space: 8 }) {
         // 键盘弹起时收起语境胶囊：它正好压在输入法候选条上方，会挡住半个候选框
         if (!this.keyboardVisible && this.contextPills().length > 0) {

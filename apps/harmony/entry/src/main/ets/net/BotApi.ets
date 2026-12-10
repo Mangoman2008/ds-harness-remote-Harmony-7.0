@@ -104,6 +104,12 @@ export class BotViewAction {
   id: string = '';
   kind: string = '';
   label: string = '';
+  /**
+   * 这个选项所属的 options 节点是不是多选（view 树里 `multi: true`）。
+   * 客户端原来没有这个字段，于是把每个选项都渲染成「点一下就提交」的按钮，
+   * 多选卡片在手机上只能选一个 —— 这是用户报的卡片不正常问题。
+   */
+  multi: boolean = false;
 }
 
 export class BotViewRow {
@@ -760,6 +766,7 @@ export function collectViewActions(node: Object, out: BotViewAction[]): void {
   const type: string = jsonStr(rec, 'type', '');
   const id: string = jsonStr(rec, 'id', '');
   if (id.length > 0 && type === 'options') {
+    const multi: boolean = asBool(rec['multi']) === true;
     const options: Object[] | undefined = asArray(rec['options']);
     if (options !== undefined) {
       for (const option of options) {
@@ -775,6 +782,7 @@ export function collectViewActions(node: Object, out: BotViewAction[]): void {
           action.id = id;
           action.kind = 'options';
           action.label = label;
+          action.multi = multi;
           out.push(action);
         }
       }

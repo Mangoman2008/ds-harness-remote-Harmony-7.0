@@ -1875,6 +1875,24 @@ export class AppRuntime {
    * 主会话视图里该显示的 DS-Bot 卡片：Bot 的密钥请求如果指向当前会话，
    * 就直接在聊天页弹出来（不用先切到 Bot 面板）。
    */
+  /**
+   * 主会话里要显示的交互卡片（show_view 的 options/confirm/form/submit）。
+   * 原来只有 Bot 面板的会话页会渲染 botSessionViews()，主会话页完全没有卡片分支，
+   * 所以 Bot 在主会话里发的卡片在手机上根本不出现 —— 这是「卡片不显示」的根因。
+   */
+  sessionViewCards(): BotViewRow[] {
+    const out: BotViewRow[] = [];
+    if (this.currentSessionId.length === 0) {
+      return out;
+    }
+    for (const row of this.botTeam.views) {
+      if (row.sessionId === this.currentSessionId) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
   sessionSecretCards(): BotSecretRow[] {
     const out: BotSecretRow[] = [];
     if (this.currentSessionId.length === 0) {
@@ -3112,6 +3130,13 @@ export class AppRuntime {
           // 还是不行就走下面的统一提示
         }
       }
+      // 再试「路径所在目录的其他会话」：图片可能在某个父级工作区（例如 WorkBuddy 根），
+      // 而当前会话的 cwd 是它的子目录。找 cwd 是路径前缀的会话，用它的 scope 读一次。
+      const viaSibling: string = await this.readImageViaOtherSession(harness, path, text);
+      if (viaSibling.length > 0) {
+        LinkLog.write('img', 'md image 用「' + '同工作区会话' + '」读到: ' + path);
+        return viaSibling;
+      }
       // 工作区读不到时再试 DS-Bot 的 markdown-image：它按 Bot 的会话校验路径，
       // 能读 .dsh/bot/workspace 这类不在当前会话工作区里的图（真机上最常见的就是它）。
       const viaBot: string = await this.readImageViaBotMarkdown(path);
@@ -3126,6 +3151,42 @@ export class AppRuntime {
       }
       throw this.fileAccessHint(asError(error));
     }
+  }
+
+  /**
+   * 用「cwd 是这张图所在目录前缀」的其他会话去读。
+   * 典型场景：会话 cwd 是 WorkBuddy/rustyfiles，而图片在 WorkBuddy/ 根目录 ——
+   * 当前会话被判「outside the workspace」，但以 WorkBuddy 为 cwd 的会话能读。
+   * 只按最长前缀挑 2 个候选，避免把一堆 RPC 打出去。
+   */
+  private async readImageViaOtherSession(harness: HarnessAlphaClient, path: string,
+    reason: string): Promise<string> {
+    if (reason.indexOf('outside the workspace') < 0) {
+      return '';
+    }
+    const candidates: HarnessRemoteSession[] = [];
+    for (const session of this.sessions) {
+      const cwd: string = session.cwd;
+      if (cwd.length === 0 || session.sessionId === this.currentSessionId) {
+        continue;
+      }
+      const prefix: string = cwd.endsWith('/') ? cwd : cwd + '/';
+      if (path.startsWith(prefix)) {
+        candidates.push(session);
+      }
+    }
+    if (candidates.length === 0) {
+      return '';
+    }
+    candidates.sort((a: HarnessRemoteSession, b: HarnessRemoteSession) => b.cwd.length - a.cwd.length);
+    for (let i = 0; i < candidates.length && i < 2; i++) {
+      try {
+        return await harness.readFileBase64(candidates[i].sessionId, path);
+      } catch (error) {
+        // 换下一个候选
+      }
+    }
+    return '';
   }
 
   /** 用 DS-Bot 的 markdown-image 读图（按 Bot 会话校验路径）；读不到返回空串。 */

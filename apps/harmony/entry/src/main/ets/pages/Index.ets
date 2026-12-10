@@ -506,6 +506,12 @@ struct Index {
   @State botsOpen: boolean = false;
   /** Bot 面板从哪进来的：home（首页卡片）/ settings（设置里的旧入口），决定返回去哪。 */
   @State botsOrigin: string = 'settings';
+  /**
+   * 面板关闭时要回到哪里 —— 只在「真正打开面板」的那一刻记录一次。
+   * 内部导航（会话列表选 Bot、刷新、换 Bot）一律不动它，否则从设置进来、
+   * 中途用会话列表切了个 Bot，返回就会落到会话列表而不是设置面板。
+   */
+  @State botReturnOrigin: string = 'settings';
   /** 会话列表顶部分段：sessions（默认）/ bot。 */
   @State sessionsSegment: string = 'sessions';
   /** Bot 面板当前层级：catalog / conversation。与 botsOrigin（来源）分开记。 */
@@ -572,6 +578,8 @@ struct Index {
   @State botApprovalsUi: BotApprovalRow[] = [];
   @State botQuestionsUi: BotQuestionRow[] = [];
   @State botViewsUi: BotViewRow[] = [];
+  /** 多选卡片里已勾选的项，形如 `rowId|nodeId|label`。单选卡片不走这里。 */
+  @State botViewPicked: string[] = [];
   @State botSidePairsUi: string[] = [];
   @State botAvatarsUi: Record<string, string> = {};
   @State botImagesUi: Record<string, string> = {};
@@ -1187,9 +1195,11 @@ struct Index {
       this.botLastRowKey = '';
       this.botStickToBottom = true;
     }
-    const depthNow: string = rt.botTargetId.length > 0 ? 'conversation' : 'catalog';
-    if (this.botDepth !== depthNow) {
-      this.botDepth = depthNow;
+    // 只允许「进入会话」把深度推进到 conversation；退回目录必须走显式动作。
+    // 原来是双向跟随 botTargetId，快速换 Bot 时它短暂为空，就把 depth 误打回 catalog，
+    // 于是紧接着点返回被当成「目录 → 关面板」，直接跳过目录。
+    if (rt.botTargetId.length > 0 && this.botDepth !== 'conversation') {
+      this.botDepth = 'conversation';
     }
     if (this.botTargetNameUi !== rt.botTargetName) {
       this.botTargetNameUi = rt.botTargetName;
@@ -4788,6 +4798,10 @@ struct Index {
 
   /** 打开 DS-Bot 目录：主机没装时给出明确提示。 */
   private openBotsOverlay(origin: string): void {
+    if (!this.botsOpen) {
+      // 只在真正打开时锁一次来源；面板内部再次调用（刷新/返回目录）不覆盖
+      this.botReturnOrigin = origin;
+    }
     this.botsOrigin = origin;
     if (origin === 'home') {
       // 从首页进来时设置面板不该在背后
@@ -4818,15 +4832,32 @@ struct Index {
     });
   }
 
+  /** 切换多选卡片里某一项的勾选状态。 */
+  private toggleBotViewPick(key: string): void {
+    const next: string[] = [];
+    let found: boolean = false;
+    for (const k of this.botViewPicked) {
+      if (k === key) {
+        found = true;
+      } else {
+        next.push(k);
+      }
+    }
+    if (!found) {
+      next.push(key);
+    }
+    this.botViewPicked = next;
+  }
+
   /** 关掉 Bot 面板：按来源回到首页 / 设置，而不是一律落回设置。 */
   private closeBotPanel(): void {
     this.botsOpen = false;
     this.botDepth = 'catalog';
-    if (this.botsOrigin === 'settings') {
+    if (this.botReturnOrigin === 'settings') {
       // 回到「设置」面板本体，而不是 Bot 自己的只读设置页
       this.botSettingsOpen = false;
       this.showSettings = true;
-    } else if (this.botsOrigin === 'sessions') {
+    } else if (this.botReturnOrigin === 'sessions') {
       // 回会话列表，并保持在 Bot 段
       this.sessionsSegment = 'bot';
       this.openDrawer();
@@ -7116,6 +7147,11 @@ struct Index {
       .height('100%')
 
 
+      // 主会话的交互卡片：贴在输入坞上方（原来主会话没有卡片渲染分支）
+      if (this.runtime.sessionViewCards().length > 0) {
+        this.SessionViewCards()
+      }
+
       // 半折悬停（桌面立着那种）：输入坞限制在下半屏，上半留给消息，中间那道间隔就是铰链
       if (this.foldState === 'half') {
         Column() {
@@ -7363,6 +7399,109 @@ struct Index {
         this.runtime.stopGeneration();
       })
     }
+  }
+
+  /**
+   * 主会话里的交互卡片（show_view）。原来只有 Bot 面板的会话页会渲染，
+   * 主会话完全没有卡片分支，所以 Bot 在主会话发的卡片手机上不显示。
+   */
+  @Builder
+  SessionViewCards() {
+    Column({ space: 6 }) {
+      ForEach(this.runtime.sessionViewCards(), (row: BotViewRow) => {
+        Column({ space: 6 }) {
+          Text(row.title.length > 0 ? row.title : this.tr('卡片'))
+            .fontSize(this.fs(12))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal().text)
+            .width('100%')
+          if (row.text.length > 0) {
+            Text(row.text)
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text2)
+              .maxLines(4)
+              .width('100%')
+          }
+          if (row.actions.length > 0 && row.actions[0].multi && row.actions[0].kind === 'options') {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(row.actions, (action: BotViewAction) => {
+                Text(action.label)
+                  .fontSize(this.fs(11))
+                  .fontColor(this.botViewPicked.includes(row.id + '|' + action.id + '|' + action.label)
+                    ? '#FFFFFF' : this.pal().text2)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .margin({ right: 6, bottom: 4 })
+                  .backgroundColor(this.botViewPicked.includes(row.id + '|' + action.id + '|' + action.label)
+                    ? '#4D6BFE' : 'rgba(34,211,238,0.12)')
+                  .borderRadius(8)
+                  .onClick(() => {
+                    this.toggleBotViewPick(row.id + '|' + action.id + '|' + action.label);
+                  })
+              }, (action: BotViewAction) => 'sm:' + row.id + ':' + action.id + ':' + action.label)
+            }
+            .width('100%')
+            Button(this.tr('提交'))
+              .width('100%')
+              .height(30)
+              .fontSize(this.fs(12))
+              .fontColor('#FFFFFF')
+              .backgroundColor('#4D6BFE')
+              .borderRadius(8)
+              .enabled(this.botViewPicked.length > 0)
+              .onClick(() => {
+                const picked: string[] = [];
+                let nodeId: string = '';
+                for (const action of row.actions) {
+                  if (this.botViewPicked.includes(row.id + '|' + action.id + '|' + action.label)) {
+                    picked.push(action.label);
+                    if (nodeId.length === 0) {
+                      nodeId = action.id;
+                    }
+                  }
+                }
+                if (picked.length === 0 || nodeId.length === 0) {
+                  return;
+                }
+                const values: Record<string, Object> = {};
+                values['selected'] = picked as Object;
+                this.runtime.replyBotView(row.sessionId, row.id, nodeId, values).catch(() => undefined);
+                this.botViewPicked = [];
+              })
+          } else {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(row.actions, (action: BotViewAction) => {
+                Text(action.label)
+                  .fontSize(this.fs(11))
+                  .fontColor(action.kind === 'cancel' ? this.pal().text2 : '#22D3EE')
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .margin({ right: 6, bottom: 4 })
+                  .backgroundColor('rgba(34,211,238,0.12)')
+                  .borderRadius(8)
+                  .onClick(() => {
+                    const values: Record<string, Object> = {};
+                    if (action.kind === 'options') {
+                      values['selected'] = [action.label as Object];
+                    } else if (action.kind === 'confirm') {
+                      values['confirmed'] = true;
+                    } else if (action.kind === 'cancel') {
+                      values['confirmed'] = false;
+                    }
+                    this.runtime.replyBotView(row.sessionId, row.id, action.id, values).catch(() => undefined);
+                  })
+              }, (action: BotViewAction) => 's:' + row.id + ':' + action.id + ':' + action.label)
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor(this.pal().card)
+        .borderRadius(10)
+        .border({ width: 1, color: 'rgba(34,211,238,0.35)' })
+      }, (row: BotViewRow) => 'sv:' + row.id)
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, bottom: 6 })
   }
 
   @Builder
@@ -8010,6 +8149,9 @@ struct Index {
     // 分段保持「Bot」：返回时要落回 Bot 段
     this.closeDrawer();
     this.botsOrigin = 'sessions';
+    // 从会话列表直进 Bot 会话没走 openBotsOverlay，来源要在这里锁，
+    // 否则关面板会按上一次的来源（可能是 settings）落回去。
+    this.botReturnOrigin = 'sessions';
     this.botsOpen = true;
     this.botsLoading = true;
     this.botsError = '';
@@ -12413,9 +12555,9 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .onClick(() => {
           // 显式导航栈：conversation → catalog → source。
-          // 用 runtime.botTargetId 而不是界面镜像：快速换 Bot 后镜像可能还没同步，
-          // 之前就因此把「会话 → 目录」误判成「目录 → 关面板」。
-          if (this.runtime.botTargetId.length > 0) {
+          // 判据用 botDepth（显式维护），不用 runtime.botTargetId：
+          // 快速换 Bot 时 botTargetId 会短暂为空，用它会误判成「目录 → 关面板」。
+          if (this.botDepth === 'conversation') {
             this.runtime.closeBotTarget();
             this.botDepth = 'catalog';
             // 退回目录等于「不在这个 Bot 会话里了」：跨设备取图的来源标记一并复位
@@ -13088,31 +13230,80 @@ struct Index {
             .maxLines(4)
             .width('100%')
         }
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(row.actions, (action: BotViewAction) => {
-            Text(action.label)
-              .fontSize(this.fs(11))
-              .fontColor(action.kind === 'cancel' ? this.pal().text2 : '#22D3EE')
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .margin({ right: 6, bottom: 4 })
-              .backgroundColor('rgba(34,211,238,0.12)')
-              .borderRadius(8)
-              .onClick(() => {
-                // 主机的 view-reply 要 action = 交互节点 id，values 按控件类型给：
-                // options → { selected: [label] }；confirm/cancel → { confirmed }；submit → {}
-                const values: Record<string, Object> = {};
-                if (action.kind === 'options') {
-                  values['selected'] = [action.label as Object];
-                } else if (action.kind === 'confirm') {
-                  values['confirmed'] = true;
-                } else if (action.kind === 'cancel') {
-                  values['confirmed'] = false;
+        if (row.actions.length > 0 && row.actions[0].multi && row.actions[0].kind === 'options') {
+          // 多选卡片：每项是可切换的 chip，勾完点「提交」才一起发出去。
+          // 之前所有 option 都渲染成「点一下就提交」的按钮，多选卡片只能选一个。
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(row.actions, (action: BotViewAction) => {
+              Text(action.label)
+                .fontSize(this.fs(11))
+                .fontColor(this.botViewPicked.includes(row.id + '|' + action.id + '|' + action.label)
+                  ? '#FFFFFF' : this.pal().text2)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .margin({ right: 6, bottom: 4 })
+                .backgroundColor(this.botViewPicked.includes(row.id + '|' + action.id + '|' + action.label)
+                  ? '#4D6BFE' : 'rgba(34,211,238,0.12)')
+                .borderRadius(8)
+                .onClick(() => {
+                  this.toggleBotViewPick(row.id + '|' + action.id + '|' + action.label);
+                })
+            }, (action: BotViewAction) => 'vm:' + row.id + ':' + action.id + ':' + action.label)
+          }
+          .width('100%')
+          Button(this.tr('提交'))
+            .width('100%')
+            .height(32)
+            .fontSize(this.fs(12))
+            .fontColor('#FFFFFF')
+            .backgroundColor('#4D6BFE')
+            .borderRadius(8)
+            .enabled(this.botViewPicked.length > 0)
+            .onClick(() => {
+              const picked: string[] = [];
+              let nodeId: string = '';
+              for (const action of row.actions) {
+                if (this.botViewPicked.includes(row.id + '|' + action.id + '|' + action.label)) {
+                  picked.push(action.label);
+                  if (nodeId.length === 0) {
+                    nodeId = action.id;
+                  }
                 }
-                this.runtime.replyBotView(row.sessionId, row.id, action.id, values).catch(() => undefined);
-              })
-          }, (action: BotViewAction) => 'v:' + row.id + ':' + action.id + ':' + action.label)
+              }
+              if (picked.length === 0 || nodeId.length === 0) {
+                return;
+              }
+              const values: Record<string, Object> = {};
+              values['selected'] = picked as Object;
+              this.runtime.replyBotView(row.sessionId, row.id, nodeId, values).catch(() => undefined);
+              this.botViewPicked = [];
+            })
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(row.actions, (action: BotViewAction) => {
+              Text(action.label)
+                .fontSize(this.fs(11))
+                .fontColor(action.kind === 'cancel' ? this.pal().text2 : '#22D3EE')
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .margin({ right: 6, bottom: 4 })
+                .backgroundColor('rgba(34,211,238,0.12)')
+                .borderRadius(8)
+                .onClick(() => {
+                  // 主机的 view-reply 要 action = 交互节点 id，values 按控件类型给：
+                  // options → { selected: [label] }；confirm/cancel → { confirmed }；submit → {}
+                  const values: Record<string, Object> = {};
+                  if (action.kind === 'options') {
+                    values['selected'] = [action.label as Object];
+                  } else if (action.kind === 'confirm') {
+                    values['confirmed'] = true;
+                  } else if (action.kind === 'cancel') {
+                    values['confirmed'] = false;
+                  }
+                  this.runtime.replyBotView(row.sessionId, row.id, action.id, values).catch(() => undefined);
+                })
+            }, (action: BotViewAction) => 'v:' + row.id + ':' + action.id + ':' + action.label)
+          }
+          .width('100%')
         }
-        .width('100%')
         if (row.actions.length === 0) {
           Text(this.tr('这张卡片需要在电脑上打开（客户端只支持按钮/选项卡）'))
             .fontSize(this.fs(10))

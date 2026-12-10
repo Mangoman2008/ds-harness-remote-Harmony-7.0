@@ -734,6 +734,8 @@ function buildEnglish(): Map<string, string> {
   map.set('这个我得琢磨一下', 'I need to chew on this one');
   map.set('你看一眼嘛，卡在确认上了', 'Take a look, I am stuck on a confirmation');
   map.set('先选一个工作区，再新建会话', 'Pick a workspace before creating a session');
+  map.set('搜索 Bot / 群聊…', 'Search bots / group chats…');
+  map.set('提交', 'Submit');
   map.set('搜索会话名称…', 'Search session names…');
   map.set('思考动效', 'Thinking animation');
   map.set('字符雨滚动', 'Scrolling glyph rain');

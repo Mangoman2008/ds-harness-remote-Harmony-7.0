@@ -536,6 +536,8 @@ struct Index {
   private collabForBot: boolean = false;
   /** DS-Bot 会话页的输入框内容与滚动器。 */
   @State botInput: string = '';
+  /** DS-Bot 目录搜索（按 Bot / 群名称过滤，纯本地）。 */
+  @State botFilter: string = '';
   /** Bot 会话里待发送的图片：先挂在输入框上方，跟文字一起发（和主会话一致）。 */
   @State botPendingImages: PickedImage[] = [];
   @State botSettingsOpen: boolean = false;
@@ -12702,6 +12704,36 @@ struct Index {
     }
   }
 
+  /** 按名称过滤后的 Bot 列表（botFilter 为空时原样返回）。 */
+  private filteredBotBots(): BotCardRow[] {
+    const query: string = this.botFilter.trim().toLowerCase();
+    if (query.length === 0) {
+      return this.botBotsUi;
+    }
+    const out: BotCardRow[] = [];
+    for (const bot of this.botBotsUi) {
+      if (bot.title.toLowerCase().indexOf(query) >= 0 || bot.id.toLowerCase().indexOf(query) >= 0) {
+        out.push(bot);
+      }
+    }
+    return out;
+  }
+
+  /** 按名称过滤后的群聊列表。 */
+  private filteredBotRooms(): BotCardRow[] {
+    const query: string = this.botFilter.trim().toLowerCase();
+    if (query.length === 0) {
+      return this.botRoomsUi;
+    }
+    const out: BotCardRow[] = [];
+    for (const room of this.botRoomsUi) {
+      if (room.title.toLowerCase().indexOf(query) >= 0 || room.id.toLowerCase().indexOf(query) >= 0) {
+        out.push(room);
+      }
+    }
+    return out;
+  }
+
   /** DS-Bot 目录：机器人 + 群聊。 */
   @Builder
   BotTeamList() {
@@ -12758,8 +12790,22 @@ struct Index {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundColor(this.pal().infoSoft)
       .borderRadius(12)
+      // Bot 目录搜索：Bot 多了以后靠翻列表太慢
+      TextInput({ text: this.botFilter, placeholder: this.tr('搜索 Bot / 群聊…') })
+        .height(36)
+        .fontSize(this.fs(13))
+        .backgroundColor(this.pal().inputBg)
+        .fontColor(this.pal().text)
+        .placeholderColor(this.pal().text3)
+        .borderRadius(10)
+        .border({ width: 1, color: this.pal().border })
+        .padding({ left: 12, right: 12 })
+        .width('100%')
+        .onChange((value: string) => {
+          this.botFilter = value;
+        })
       List({ space: 8 }) {
-        if (this.botBotsUi.length > 0) {
+        if (this.filteredBotBots().length > 0) {
           ListItem() {
             Text(this.tr('Bot'))
               .fontSize(11)
@@ -12768,7 +12814,7 @@ struct Index {
               .padding({ left: 4, top: 2 })
           }
         }
-        ForEach(this.botBotsUi, (bot: BotCardRow) => {
+        ForEach(this.filteredBotBots(), (bot: BotCardRow) => {
           ListItem() {
             this.BotTeamRow('机', bot.title,
               bot.text.length > 0 ? bot.text : this.tr('暂无消息'), this.tr('主 Bot'),
@@ -13545,6 +13591,18 @@ struct Index {
       }
       .width('100%')
       .alignItems(item.kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+      // 长按复制这条消息（Bot 会话以前没有任何消息级操作）
+      .gesture(LongPressGesture({ repeat: false, duration: 400 })
+        .onAction(() => {
+          const payload: string = item.text;
+          if (payload.length === 0) {
+            return;
+          }
+          const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, payload);
+          pasteboard.getSystemPasteboard().setData(data).then(() => {
+            promptAction.showToast({ message: this.tr('已复制') });
+          }).catch(() => undefined);
+        }))
     }
   }
 

@@ -561,6 +561,9 @@ struct Index {
   @State botSpeakingUi: string = '';
   @State botSendingUi: boolean = false;
   @State botErrorUi: string = '';
+  /** 最近一次失败的 Bot 操作（'send' / 'load'）：错误卡片据此换标题与重试语义。 */
+  @State botFailureOpUi: string = '';
+  @State botLoadingUi: boolean = false;
   @State botHasMoreUi: boolean = false;
   @State botSideOpenUi: boolean = false;
   @State botSideBusyUi: boolean = false;
@@ -1217,6 +1220,12 @@ struct Index {
     }
     if (this.botErrorUi !== rt.botError) {
       this.botErrorUi = rt.botError;
+    }
+    if (this.botFailureOpUi !== rt.botFailureOp) {
+      this.botFailureOpUi = rt.botFailureOp;
+    }
+    if (this.botLoadingUi !== rt.botLoading) {
+      this.botLoadingUi = rt.botLoading;
     }
     if (this.botHasMoreUi !== rt.botHasMore) {
       this.botHasMoreUi = rt.botHasMore;
@@ -12737,7 +12746,24 @@ struct Index {
   /** DS-Bot 目录：机器人 + 群聊。 */
   @Builder
   BotTeamList() {
-    if (!this.botsLoading && this.botBotsUi.length === 0 && this.botRoomsUi.length === 0) {
+    if (this.botsLoading) {
+      Row({ space: 8 }) {
+        LoadingProgress().width(16).height(16).color('#22D3EE')
+        Text(this.tr('读取 DS-Bot…')).fontSize(this.fs(12)).fontColor(this.pal().text3)
+      }
+    } else if (this.botsError.length > 0) {
+      // 读取失败：错误文案 + 重试（重跑 openBotsOverlay，team 与 catalog 一起重新拉）
+      EmptyState({
+        icon: $r('app.media.ic_menu'),
+        title: this.tr('读取失败'),
+        hint: this.botsError,
+        actionLabel: this.tr('重试'),
+        fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info,
+        onAction: () => {
+          this.openBotsOverlay(this.botsOrigin);
+        }
+      })
+    } else if (this.botBotsUi.length === 0 && this.botRoomsUi.length === 0) {
       EmptyState({
         icon: $r('app.media.ic_prompt'),
         title: this.tr('还没有可用的 Bot'),
@@ -12748,22 +12774,6 @@ struct Index {
           this.openBotsOverlay(this.botsOrigin);
         }
       })
-    }
-    if (this.botsLoading) {
-      Row({ space: 8 }) {
-        LoadingProgress().width(16).height(16).color('#22D3EE')
-        Text(this.tr('读取 DS-Bot…')).fontSize(this.fs(12)).fontColor(this.pal().text3)
-      }
-    } else if (this.botsError.length > 0) {
-      Text(this.botsError)
-        .fontSize(this.fs(12))
-        .fontColor('#F5A623')
-        .width('100%')
-    } else if (this.botBotsUi.length === 0 && this.botRoomsUi.length === 0) {
-      Text(this.tr('主机上没有机器人或群组（要先在主机装 ds-bot 并建 Bot）'))
-        .fontSize(this.fs(12))
-        .fontColor(this.pal().text3)
-        .width('100%')
     } else {
       // 顶部主机信息栏：填一下目录页顶部的空白，也让人知道连的是哪台
       Row({ space: 8 }) {
@@ -12990,15 +13000,173 @@ struct Index {
     })
   }
 
+  /**
+   * Bot 会话的日期分隔：相邻两行跨天时才插，复用主会话的 dayDividerLabel / sameDay。
+   * 第一行不插（和主会话一致，只在日期变化处出现）。
+   */
+  private botShouldShowDayDivider(index: number): boolean {
+    const rows: ChatItem[] = this.botChatRowsUi;
+    if (index <= 0 || index >= rows.length) {
+      return false;
+    }
+    const current: number = this.botRowMillis(rows[index].timestamp);
+    const previous: number = this.botRowMillis(rows[index - 1].timestamp);
+    if (current <= 0 || previous <= 0) {
+      return false;
+    }
+    return !sameDay(current, previous);
+  }
+
+  /** Bot 错误卡片的标题：按记录下来的失败操作区分「发送失败 / 读取失败」。 */
+  private botErrorTitle(): string {
+    if (this.botFailureOpUi === 'send') {
+      return this.tr('发送失败');
+    }
+    if (this.botFailureOpUi === 'load') {
+      return this.tr('读取失败');
+    }
+    return this.tr('操作失败');
+  }
+
+  /**
+   * 输入框里最后一个 @ 的起点：必须位于开头或空白之后，且 @ 后面还没输入空格。
+   * 返回 -1 表示当前不该弹候选。
+   */
+  private botMentionStart(): number {
+    const text: string = this.botInput;
+    const at: number = text.lastIndexOf('@');
+    if (at < 0) {
+      return -1;
+    }
+    if (at > 0) {
+      const prev: string = text.charAt(at - 1);
+      if (prev !== ' ' && prev !== '\n' && prev !== '\t') {
+        return -1;
+      }
+    }
+    const tail: string = text.substring(at + 1);
+    if (tail.indexOf(' ') >= 0 || tail.indexOf('\n') >= 0 || tail.indexOf('\t') >= 0) {
+      return -1;
+    }
+    return at;
+  }
+
+  /**
+   * @ 候选：团队里的 Bot 名 + 当前会话里说过话的成员名。
+   * 主机 state 没有单独的群成员表，所以「群成员」用会话里出现过的发言名兜底，
+   * 不额外发请求，也不伪造成员。
+   */
+  private botMentionCandidates(): string[] {
+    const start: number = this.botMentionStart();
+    if (start < 0) {
+      return [];
+    }
+    const query: string = this.botInput.substring(start + 1).toLowerCase();
+    const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const push = (raw: string): void => {
+      const name: string = raw.trim();
+      if (name.length === 0) {
+        return;
+      }
+      const key: string = name.toLowerCase();
+      if (seen.has(key)) {
+        return;
+      }
+      if (query.length > 0 && key.indexOf(query) < 0) {
+        return;
+      }
+      seen.add(key);
+      out.push(name);
+    };
+    for (const bot of this.botBotsUi) {
+      push(bot.title);
+    }
+    for (const row of this.botRowsUi) {
+      if (row.kind !== 'user') {
+        push(row.name);
+      }
+    }
+    return out.slice(0, 8);
+  }
+
+  /** 点候选：把输入框里的 @query 替换成 `@名字 `，后面继续输入。 */
+  private applyBotMention(name: string): void {
+    const start: number = this.botMentionStart();
+    if (start < 0) {
+      return;
+    }
+    this.botInput = this.botInput.substring(0, start) + '@' + name + ' ';
+  }
+
+  /**
+   * 任务胶囊点击：有运行中的 Bot 就跳到它的会话，否则打开收件箱。
+   * 已经在该 Bot 会话里时不重开（重开会整页刷新、把滚动位置拉回底部）。
+   */
+  private jumpToRunningBotOrInbox(): void {
+    const running: BotCardRow | undefined = this.runtime.runningBot();
+    if (running !== undefined) {
+      if (this.botTargetIdUi === running.id) {
+        return;
+      }
+      this.runtime.openBotTarget('bot', running.id, running.title, running.sessionId)
+        .then(() => {
+          this.syncBotRowsUi();
+          this.scheduleBotScrollToEnd();
+        })
+        .catch(() => undefined);
+      return;
+    }
+    this.runtime.botInboxOpen = true;
+    this.botInboxOpenUi = true;
+    this.runtime.loadBotInbox().catch(() => undefined);
+    this.runtime.notify();
+  }
+
   /** 一个 Bot 私聊 / 群聊的会话页。 */
   @Builder
   BotConversation() {
+    // 失败卡片：标题区分发送/读取，正文是主机原话，重试复用 AppRuntime 记下的操作。
+    // 之前只有一行红字，用户不知道失败的是发送还是读取，也没有重试入口。
     if (this.botErrorUi.length > 0) {
-      Text(this.botErrorUi)
-        .fontSize(this.fs(11))
-        .fontColor('#F85749')
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
+          Column()
+            .width(3)
+            .height(14)
+            .borderRadius(1.5)
+            .backgroundColor('#F85749')
+          Text(this.botErrorTitle())
+            .fontSize(this.fs(12))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F85749')
+        }
         .width('100%')
-        .maxLines(2)
+        Text(this.botErrorUi)
+          .fontSize(this.fs(11))
+          .fontColor('#F85749')
+          .width('100%')
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row() {
+          Text(this.tr('重试'))
+            .fontSize(this.fs(12))
+            .fontColor('#FFFFFF')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+            .borderRadius(10)
+            .backgroundColor('#F85749')
+            .onClick(() => {
+              this.runtime.retryBotFailure().catch(() => undefined);
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+      }
+      .width('100%')
+      .padding(10)
+      .backgroundColor('rgba(248,87,73,0.10)')
+      .borderRadius(10)
+      .border({ width: 1, color: 'rgba(248,87,73,0.28)' })
     }
     // 必须把 scroller 绑上来：之前只声明了 botListScroller 却没交给 List，
     // scrollEdge 一直是空转，所以发完消息/进会话都停在旧位置，看不到最新回复。
@@ -13016,11 +13184,37 @@ struct Index {
             })
         }
       }
+      // 没有消息时给一个空态：以前只有一片空白，看不出是加载完还是卡住了。
+      if (this.botChatRowsUi.length === 0 && !this.botLoadingUi) {
+        ListItem() {
+          EmptyState({
+            icon: $r('app.media.ic_prompt'),
+            title: this.tr('说句话开始吧'),
+            hint: this.tr('在下面输入，Bot 会从这里回复'),
+            fg: this.pal().text, text2: this.pal().text2, accent: this.pal().info
+          })
+        }
+      }
       // Bot 行先投影成主会话的 ChatItem，再走主会话同一个行渲染入口 MessageRow：
       // 事件行走 NoticeRow、审批走 ApprovalCard，用户/机器人气泡共用 ChatKit 的规格。
-      ForEach(this.botChatRowsUi, (item: ChatItem) => {
+      ForEach(this.botChatRowsUi, (item: ChatItem, index: number) => {
         ListItem() {
-          this.MessageRow(item)
+          // 日期分隔和主会话会话列表的组头同一套规格：fs(11) / text3 / 左 4。
+          Column({ space: 6 }) {
+            if (this.botShouldShowDayDivider(index)) {
+              Row({ space: 6 }) {
+                Text(dayDividerLabel(this.botRowMillis(item.timestamp), this.en()))
+                  .fontSize(this.fs(11))
+                  .fontColor(this.pal().text3)
+                Blank()
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4, top: 10, bottom: 4 })
+            }
+            this.MessageRow(item)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
         }
       // key 以解析时补的 seq 打头：主机给的行 id 常常是空串，同一秒里两条正文相同的消息
       // 会撞 key，ForEach 直接丢掉后一条（表现为「最新回复不显示」）。seq 由解析层给，
@@ -13219,11 +13413,18 @@ struct Index {
             .constraintSize({ maxWidth: 140 })
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
+        Text('›')
+          .fontSize(15)
+          .fontColor(this.pal().info)
       }
       .width('100%')
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       .backgroundColor(this.pal().infoSoft)
       .borderRadius(14)
+      // 可点：有运行中的 Bot 就跳过去，否则打开收件箱（和标题栏的收件箱入口同一语义）
+      .onClick(() => {
+        this.jumpToRunningBotOrInbox();
+      })
     }
     // 等我处理的：审批 / 提问 / 交互卡片
     // 审批卡只共用主会话 ApprovalCard 的外观，回调和数据流仍然是 Bot 自己的：
@@ -13472,6 +13673,32 @@ struct Index {
       }
       .width('100%')
     }
+    // @ 提及：输入 @ 后弹候选（团队 Bot + 当前会话里出现过的成员名）。
+    // 主会话只有 / 命令候选，这里复用它的横排 chip 样式，接在 Bot 输入坞上方。
+    if (this.botMentionStart() >= 0 && this.botMentionCandidates().length > 0) {
+      Scroll() {
+        Row({ space: 8 }) {
+          ForEach(this.botMentionCandidates(), (name: string) => {
+            Text('@' + name)
+              .fontSize(this.fs(12))
+              .fontColor('#22D3EE')
+              .maxLines(1)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.pal().inputBg)
+              .borderRadius(9)
+              .border({ width: 1, color: this.pal().border })
+              .onClick(() => {
+                this.applyBotMention(name);
+              })
+          }, (name: string) => 'bm:' + name)
+        }
+        .padding({ left: 16, right: 16 })
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .padding({ top: 4, bottom: 2 })
+    }
     // 输入坞与主会话同一套（圆角输入框 + 圆形发送键），Bot 侧只换发送目标
     ChatDock({
       value: this.botInput,
@@ -13508,15 +13735,20 @@ struct Index {
     .width('100%')
   }
 
+  /** Bot 行时间统一成毫秒：主机可能给秒（10 位）也可能给毫秒（13 位）。 */
+  private botRowMillis(time: number): number {
+    if (!Number.isFinite(time) || time <= 0) {
+      return 0;
+    }
+    return time > 1e12 ? time : (time > 1e9 ? time * 1000 : 0);
+  }
+
   /** Bot 行的时间戳：主机可能给秒也可能给毫秒，统一成 HH:MM；没有时间就不显示。 */
   private botRowClock(time: number, live: boolean): string {
     if (live === true) {
       return '';
     }
-    if (!Number.isFinite(time) || time <= 0) {
-      return '';
-    }
-    const ms: number = time > 1e12 ? time : (time > 1e9 ? time * 1000 : 0);
+    const ms: number = this.botRowMillis(time);
     if (ms <= 0) {
       return '';
     }
@@ -16480,6 +16712,12 @@ function dayDividerLabel(timestamp: number, english: boolean): string {
   }
   const month: number = target.getMonth() + 1;
   const day: number = target.getDate();
+  // 超过一年（跨自然年）补年份，避免「1月5日」看不出是哪一年
+  if (target.getFullYear() !== now.getFullYear()) {
+    return english
+      ? `${month}/${day}/${target.getFullYear()}`
+      : `${target.getFullYear()}年${month}月${day}日`;
+  }
   return english ? `${month}/${day}` : `${month}月${day}日`;
 }
 

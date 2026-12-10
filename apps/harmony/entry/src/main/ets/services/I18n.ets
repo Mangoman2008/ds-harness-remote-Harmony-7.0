@@ -382,6 +382,10 @@ function buildEnglish(): Map<string, string> {
   map.set('显示中', 'Visible');
   map.set('已隐藏', 'Hidden');
   map.set('发送失败', 'Send failed');
+  map.set('读取失败', 'Load failed');
+  map.set('操作失败', 'Operation failed');
+  map.set('说句话开始吧', 'Say something to get started');
+  map.set('在下面输入，Bot 会从这里回复', 'Type below and the bot will reply here');
   map.set('断线排队中 · 重连后自动发送', 'Queued offline · sends after reconnect');
   map.set('排队中 · 等当前回合结束', 'Queued · waits for the running turn');
   map.set('插队', 'Jump queue');

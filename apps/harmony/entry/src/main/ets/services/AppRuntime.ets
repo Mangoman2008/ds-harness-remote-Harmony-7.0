@@ -1026,6 +1026,13 @@ export class AppRuntime {
   botLoading: boolean = false;
   botSending: boolean = false;
   botError: string = '';
+  /**
+   * 最近一次失败的 Bot 操作，供会话里的「重试」卡片复用：
+   *   'send' → 重新发 botFailureText；'load' → 重拉当前页；'' → 没有可复用的操作。
+   * 只记文本不记图片/附件：附件 base64 常驻内存代价太大，而且需求只要求重发上一条文本。
+   */
+  botFailureOp: string = '';
+  botFailureText: string = '';
   botHasMore: boolean = false;
   private botCursor: Record<string, Object> | null = null;
   /**
@@ -1094,6 +1101,7 @@ export class AppRuntime {
     this.botOlderLoaded = false;
     this.botKeptLogged = 0;
     this.botError = '';
+    this.clearBotFailure();
     this.botLoading = true;
     this.botRunningHost = false;
     this.sideOpen = false;
@@ -1114,6 +1122,7 @@ export class AppRuntime {
         + ' running=' + (this.botRunning ? '1' : '0'));
     } catch (error) {
       this.botError = errorMessage(error);
+      this.recordBotFailure('load');
       LinkLog.write('bot', '打开失败 ' + this.botError);
     } finally {
       this.botLoading = false;
@@ -1154,9 +1163,16 @@ export class AppRuntime {
       return;
     }
     const cursor: Record<string, Object> | null = older ? this.botCursor : null;
-    const value: Record<string, Object> = this.botTargetKind === 'room'
-      ? await api.roomChat(this.botTargetId, cursor)
-      : await api.chat(this.botTargetId, cursor);
+    let value: Record<string, Object>;
+    try {
+      value = this.botTargetKind === 'room'
+        ? await api.roomChat(this.botTargetId, cursor)
+        : await api.chat(this.botTargetId, cursor);
+    } catch (error) {
+      // 读取失败也要留一条可重试登记：会话里的错误卡片据此重拉当前页。
+      this.recordBotFailure('load');
+      throw new Error(errorMessage(error));
+    }
     const rows: BotRow[] = parseBotRows(value);
     const pageCursor: Record<string, Object> | null = asRecord(value['cursor']) !== undefined
       ? asRecord(value['cursor']) as Record<string, Object> : null;
@@ -1421,9 +1437,12 @@ export class AppRuntime {
     }
     this.botSending = true;
     this.botError = '';
+    this.clearBotFailure();
     this.notify();
     // 本次发送的本地乐观行：先插进列表让用户立刻看见，等主机回显再认领
     let localRow: BotRow | null = null;
+    /** send 是否已经被主机接收：之后的失败算「读取失败」，不能再撤回本地行。 */
+    let sendAccepted: boolean = false;
     try {
       const ids: string[] = [];
       for (const image of images) {
@@ -1464,21 +1483,25 @@ export class AppRuntime {
         + ' 列表=' + this.botRows.length);
       this.notify();
       await api.send(this.botTargetSession, body, ids, fileIds, requestId);
+      sendAccepted = true;
       this.runtime_logBotSend(ids.length);
       // 发送事务到此结束：放开 botSending，别让补拉回显的几百毫秒挡住用户连发下一条
       this.botSending = false;
       this.notify();
       await this.loadBotPageAfterSend(localRow.id);
+      this.clearBotFailure();
     } catch (error) {
-      // 主机的 send 失败：本地那条没发出去，撤回它，别让用户以为发出去了
-      if (localRow !== null) {
+      // 主机接收之前的失败才撤回本地行；send 成功后的补拉失败只是「读取失败」，
+      // 撤回反而会让用户以为消息没发出去。
+      if (localRow !== null && !sendAccepted) {
         const dropId: string = localRow.id;
         this.botRows = this.botRows.filter((row: BotRow) => row.id !== dropId);
         LinkLog.write('bot', '行去重 发送失败撤回本地行 ' + dropId.slice(0, 14)
           + ' 文本=' + AppRuntime.textBrief(localRow.text));
       }
       this.botError = errorMessage(error);
-      LinkLog.write('bot', '发送失败 ' + this.botError);
+      this.recordBotFailure(sendAccepted ? 'load' : 'send', text);
+      LinkLog.write('bot', (sendAccepted ? '发送后读取失败 ' : '发送失败 ') + this.botError);
     } finally {
       this.botSending = false;
       this.notify();
@@ -2162,6 +2185,69 @@ export class AppRuntime {
     return this.botTeam.tasks.length;
   }
 
+  /**
+   * 找一个「正在跑」的 Bot 私聊，任务胶囊点击时跳过去。
+   * 私聊的 running 只能看 state.work.turns（按 sessionId）；turns 里没有时
+   * 再退到任务行的 botId，覆盖「任务在跑但 turns 还没刷新」的瞬间。
+   */
+  runningBot(): BotCardRow | undefined {
+    for (const bot of this.botTeam.bots) {
+      if (bot.sessionId.length > 0 && this.botTeam.turns[bot.sessionId] !== undefined) {
+        return bot;
+      }
+    }
+    for (const task of this.botTeam.tasks) {
+      if (task.botId.length === 0) {
+        continue;
+      }
+      for (const bot of this.botTeam.bots) {
+        if (bot.id === task.botId) {
+          return bot;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** 登记「可重试」的 Bot 失败；op 为 'send' / 'load'。 */
+  private recordBotFailure(op: string, text: string = ''): void {
+    this.botFailureOp = op;
+    this.botFailureText = text;
+  }
+
+  private clearBotFailure(): void {
+    this.botFailureOp = '';
+    this.botFailureText = '';
+  }
+
+  /**
+   * 重跑上一次失败的 Bot 操作：
+   * - 发送失败 → 重新发上一条文本（附件不保留，纯附件失败则退回重拉当前页）；
+   * - 读取失败 → 重拉当前页。
+   * 成功后清空 botError；再次失败则把错误和「可重试」登记一起留下。
+   */
+  async retryBotFailure(): Promise<void> {
+    const op: string = this.botFailureOp;
+    const text: string = this.botFailureText;
+    this.botError = '';
+    this.notify();
+    try {
+      if (op === 'send' && text.trim().length > 0) {
+        await this.sendBotMessage(text, []);
+      } else {
+        await this.loadBotPage(false);
+      }
+      if (this.botError.length === 0) {
+        this.clearBotFailure();
+      }
+    } catch (error) {
+      this.botError = errorMessage(error);
+      this.recordBotFailure(op, text);
+      LinkLog.write('bot', '重试失败 ' + this.botError);
+    }
+    this.notify();
+  }
+
   /** 关掉会话并停止轮询。 */
   closeBotTarget(): void {
     this.stopBotPolling();
@@ -2178,6 +2264,7 @@ export class AppRuntime {
     this.botRunningHost = false;
     this.botSpeaking = '';
     this.botError = '';
+    this.clearBotFailure();
     this.notify();
   }
 

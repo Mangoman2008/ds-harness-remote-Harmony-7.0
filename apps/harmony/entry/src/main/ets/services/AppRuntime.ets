@@ -3195,60 +3195,119 @@ export class AppRuntime {
   }
 
   /** 取主机上一张图片的 base64（消息里的本地图片路径）。 */
-  async readImageBase64(path: string): Promise<string> {
+  /**
+   * 图片路径归一化：Markdown 可能给出 `<…>`、`file://`、百分号编码、`./` 相对路径。
+   * 全部收敛到「主机上的绝对路径」再往下走 —— 以前每个调用点各自处理，
+   * 于是每来一种新写法就挂一次（尖括号那类问题就是这么漏的）。
+   */
+  private normalizeImagePath(raw: string, cwd: string): string {
+    let path: string = raw.trim();
+    if (path.startsWith('<') && path.endsWith('>')) {
+      path = path.substring(1, path.length - 1).trim();
+    }
+    if (path.startsWith('file://')) {
+      path = path.substring('file://'.length);
+    }
+    if (path.indexOf('%') >= 0) {
+      try {
+        path = decodeURIComponent(path);
+      } catch (error) {
+        // 不是合法编码就按原样用
+      }
+    }
+    if (path.startsWith('~/')) {
+      path = '/storage/Users/currentUser/' + path.substring(2);
+    }
+    if (path.length > 0 && path.charAt(0) !== '/' && cwd.length > 0) {
+      path = cwd.endsWith('/') ? cwd + path : cwd + '/' + path;
+    }
+    return path;
+  }
+
+  /**
+   * **取主机图片的唯一入口**：所有图片（Markdown、Bot 附件、预览）都走这里，
+   * 归一化 + 固定的四级阶梯，并在日志里写明用哪一级成功、失败原因是什么。
+   * 阶梯：当前会话 → 工作区浏览器 scope → cwd 是路径前缀的其他会话 → DS-Bot markdown-image
+   */
+  async readHostImageBase64(rawPath: string): Promise<string> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {
       throw new Error('尚未连接主机');
     }
-    const sessionId: string = this.currentSessionId;
-    try {
-      return await harness.readFileBase64(sessionId, path);
-    } catch (error) {
-      // 主机按「会话工作区」校验路径：图片落在工作区外（/tmp、别的目录）会被拒。
-      // 工作区浏览器那边有更宽的 scope，用同一个再试一次，能救回一部分。
-      const text: string = errorMessage(error);
-      if (text.indexOf('outside the workspace') >= 0 && this.browseScope.length > 0
-        && this.browseScope !== sessionId) {
-        try {
-          const wider: string = await harness.readFileBase64(this.browseScope, path);
-          LinkLog.write('img', 'md image 用工作区 scope 读到了: ' + path);
-          return wider;
-        } catch (retryError) {
-          // 还是不行就走下面的统一提示
+    const normalized: string = this.normalizeImagePath(rawPath, this.currentSessionCwd());
+    const attempts: string[] = [];
+    const tryScope = async (scope: string, label: string): Promise<string> => {
+      if (scope.length === 0) {
+        return '';
+      }
+      try {
+        const data: string = await harness.readFileBase64(scope, normalized);
+        if (data.length > 0) {
+          LinkLog.write('img', '读到 [' + label + '] ' + normalized);
+          return data;
         }
+      } catch (error) {
+        attempts.push(label + ': ' + errorMessage(error));
       }
-      // 再试「路径所在目录的其他会话」：图片可能在某个父级工作区（例如 WorkBuddy 根），
-      // 而当前会话的 cwd 是它的子目录。找 cwd 是路径前缀的会话，用它的 scope 读一次。
-      const viaSibling: string = await this.readImageViaOtherSession(harness, path, text);
-      if (viaSibling.length > 0) {
-        LinkLog.write('img', 'md image 用「' + '同工作区会话' + '」读到: ' + path);
-        return viaSibling;
+      return '';
+    };
+
+    // ① 当前会话
+    let data: string = await tryScope(this.currentSessionId, '当前会话');
+    if (data.length > 0) {
+      return data;
+    }
+    // ② 工作区浏览器 scope
+    if (this.browseScope.length > 0 && this.browseScope !== this.currentSessionId) {
+      data = await tryScope(this.browseScope, '工作区scope');
+      if (data.length > 0) {
+        return data;
       }
-      // 工作区读不到时再试 DS-Bot 的 markdown-image：它按 Bot 的会话校验路径，
-      // 能读 .dsh/bot/workspace 这类不在当前会话工作区里的图（真机上最常见的就是它）。
-      const viaBot: string = await this.readImageViaBotMarkdown(path);
-      if (viaBot.length > 0) {
-        LinkLog.write('img', 'md image 用 DS-Bot 读到: ' + path);
-        return viaBot;
+    }
+    // ③ cwd 是路径前缀的其他会话（父级工作区）
+    data = await this.readImageViaOtherSession(harness, normalized, 'outside the workspace');
+    if (data.length > 0) {
+      LinkLog.write('img', '读到 [同工作区会话] ' + normalized);
+      return data;
+    }
+    // ④ DS-Bot markdown-image（Bot 自己的目录）
+    data = await this.readImageViaBotMarkdown(normalized);
+    if (data.length > 0) {
+      LinkLog.write('img', '读到 [DS-Bot] ' + normalized);
+      return data;
+    }
+    LinkLog.write('img', '全部失败 ' + normalized + ' :: ' + attempts.join(' | '));
+    throw new Error('这张图读不到（' + normalized + '）：' + (attempts.length > 0 ? attempts[0] : '主机拒绝'));
+  }
+
+  /** 当前会话的 cwd（取不到就用空串）。 */
+  private currentSessionCwd(): string {
+    for (const session of this.sessions) {
+      if (session.sessionId === this.currentSessionId) {
+        return session.cwd;
       }
-      // 落到 link.log（hilog 缓冲很小，排查时经常已经被刷掉）
-      LinkLog.write('img', 'md image failed: ' + path + ' — ' + text);
-      if (text.indexOf('outside the workspace') >= 0) {
-        throw new Error('这张图在会话工作区之外，主机拒绝读取。让它把图存到工作区里（或工作区内的子目录）再发。');
-      }
+    }
+    return '';
+  }
+
+  async readImageBase64(path: string): Promise<string> {
+    try {
+      return await this.readHostImageBase64(path);
+    } catch (error) {
       throw this.fileAccessHint(asError(error));
     }
   }
 
+  /** 用 DS-Bot 的 markdown-image 读图（按 Bot 会话校验路径）；读不到返回空串。 */
   /**
    * 用「cwd 是这张图所在目录前缀」的其他会话去读。
-   * 典型场景：会话 cwd 是 WorkBuddy/rustyfiles，而图片在 WorkBuddy/ 根目录 ——
-   * 当前会话被判「outside the workspace」，但以 WorkBuddy 为 cwd 的会话能读。
-   * 只按最长前缀挑 2 个候选，避免把一堆 RPC 打出去。
+   * 典型场景：会话 cwd 是 WorkBuddy/xxx，图片在 WorkBuddy/ 根目录。
+   * 只按最长前缀挑 2 个候选，避免打出一堆 RPC。
    */
   private async readImageViaOtherSession(harness: HarnessAlphaClient, path: string,
     reason: string): Promise<string> {
-    if (reason.indexOf('outside the workspace') < 0) {
+    if (reason.indexOf('outside the workspace') < 0
+      && reason.indexOf('unavailable') < 0 && reason.length > 0) {
       return '';
     }
     const candidates: HarnessRemoteSession[] = [];
@@ -3276,7 +3335,6 @@ export class AppRuntime {
     return '';
   }
 
-  /** 用 DS-Bot 的 markdown-image 读图（按 Bot 会话校验路径）；读不到返回空串。 */
   private async readImageViaBotMarkdown(path: string): Promise<string> {
     const api: BotApi | undefined = this.botClient();
     if (api === undefined) {
@@ -3474,12 +3532,7 @@ export class AppRuntime {
 
   /** 读一张工作区图片，拼成 data URL 交给现有图片预览。 */
   async readImagePreviewUrl(path: string): Promise<string> {
-    const harness: HarnessAlphaClient | undefined = this.harness;
-    const scope: string = this.browseScope.length > 0 ? this.browseScope : this.currentSessionId;
-    if (harness === undefined || scope.length === 0) {
-      throw new Error('还没连上会话');
-    }
-    const base64: string = await harness.readFileBase64(scope, path);
+    const base64: string = await this.readHostImageBase64(path);
     const ext: string = AppRuntime.extOf(path);
     const mime: string = ext === 'png' ? 'image/png' : (ext === 'gif' ? 'image/gif'
       : (ext === 'webp' ? 'image/webp' : (ext === 'bmp' ? 'image/bmp' : 'image/jpeg')));

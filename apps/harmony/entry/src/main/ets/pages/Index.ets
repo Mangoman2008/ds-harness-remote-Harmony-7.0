@@ -16980,7 +16980,23 @@ function splitMdImages(body: string): MdSegment[] {
     if (urlEnd < 0) {
       break;
     }
-    const src: string = body.substring(labelEnd + 2, urlEnd).trim();
+    // Markdown 允许用尖括号包住带空格的地址：`![x](</path with space.png>)`。
+    // 以前直接把 `<...>` 当成路径，主机自然读不到（截图里那个前导 `<` 就是它）。
+    let src: string = body.substring(labelEnd + 2, urlEnd).trim();
+    if (src.startsWith('<') && src.endsWith('>')) {
+      src = src.substring(1, src.length - 1).trim();
+    }
+    // file:// 前缀和百分号编码（%20 之类）也一并归一，主机只认真实路径
+    if (src.startsWith('file://')) {
+      src = src.substring('file://'.length);
+    }
+    if (src.indexOf('%') >= 0) {
+      try {
+        src = decodeURIComponent(src);
+      } catch (error) {
+        // 不是合法编码就按原样用
+      }
+    }
     if (src.length === 0) {
       cursor = urlEnd + 1;
       continue;

@@ -2916,6 +2916,11 @@ export class AppRuntime {
       const failureText: string = errorMessage(error);
       const hostOffline: boolean = failureText.toLowerCase().indexOf('host is offline') >= 0
         || failureText.indexOf('设备不在线') >= 0;
+      if (hostOffline && this.lastDeviceId === deviceId) {
+        // 这台离线就别再当「上次主机」惦记着，回前台时不要反复撞它
+        this.lastDeviceId = '';
+        LinkLog.write('conn', '上次主机离线，清除自动重连目标 ' + deviceId.slice(0, 8));
+      }
       // 线路作废的信号：
       // 1) 服务器明确喊 1013 `rediscover gateway`；
       // 2) 缓存命中的地址连不上（传输层直接失败或主机不在线）——缓存指向的那条线已经不承载这台主机；
@@ -7108,6 +7113,16 @@ export class AppRuntime {
     }
     if (Date.now() - this.foregroundRetryAt < 10000) {
       return;
+    }
+    // 上次那台主机在列表里已标离线：别再去空撞一次 12 秒超时（用户会以为「都连不上」）
+    for (const device of this.devices) {
+      if (device.deviceId === target) {
+        if (!device.online) {
+          LinkLog.write('conn', '回前台跳过离线主机 ' + target.slice(0, 8));
+          return;
+        }
+        break;
+      }
     }
     this.foregroundRetryAt = Date.now();
     LinkLog.write('conn', '回前台自动重连 ' + target.slice(0, 8));

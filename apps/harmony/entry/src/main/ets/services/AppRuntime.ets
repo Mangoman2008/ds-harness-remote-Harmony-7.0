@@ -394,6 +394,11 @@ export class AppRuntime {
   secretMask: boolean = true;
   /** 连接方式：0 自动 / 1 TURN 优先 / 2 仅服务器中继（设置页可切换）。 */
   transportPreference: number = TRANSPORT_AUTO;
+  /**
+   * 上一次在「读取主机能力」阶段超时 → 下一次强制只用服务器中继。
+   * P2P/TURN 建链成功但数据不通时，重连只会重复同样的失败，必须换一条路。
+   */
+  private relayFallback = false;
   /** 本轮开始时刻/步数：用来看「这一轮跑了多久、走了几步」。 */
   private turnStartedAt: number = 0;
   private turnSteps: number = 0;
@@ -2543,6 +2548,7 @@ export class AppRuntime {
         LinkLog.write('conn', '复用现有连接 device=' + deviceId
           + ' transport=' + this.transportLabel);
         this.phase = PHASE_CHAT;
+      this.relayFallback = false;
         this.errorMsg = '';
         this.notify();
         this.reuseThenVerify(deviceId);
@@ -2651,7 +2657,11 @@ export class AppRuntime {
       // 隐藏的 Web 桥要 onPageEnd 之后才算 ready；刚启动就点「连接」时它常常还没好，
       // 那样会直接判「桥未就绪」回落中继，用户看到的就是"明明同网段却显示中继"。
       // 「仅服务器中继」完全不碰 WebRTC，也就不必白等一个用不上的桥。
-      const preference: number = normalizeTransportPreference(this.transportPreference);
+      let preference: number = normalizeTransportPreference(this.transportPreference);
+      if (this.relayFallback) {
+        preference = TRANSPORT_RELAY;
+        LinkLog.write('conn', '上次在「读取主机能力」超时 → 本次强制服务器中继');
+      }
       if (preference !== TRANSPORT_RELAY) {
         await this.waitForRtcBridge(2500);
       }
@@ -3031,8 +3041,15 @@ export class AppRuntime {
       this.connectDeadlineTimer = -1;
       const seconds: number = Math.round(AppRuntime.CONNECT_DEADLINE_MS / 1000);
       logWarn('connect deadline hit after ' + seconds + 's');
+      const stageNow: string = this.connectStage.length > 0 ? this.connectStage : '—';
       LinkLog.write('conn', '连接超过 ' + seconds + ' 秒没完成，判超时并放弃（stage='
-        + (this.connectStage.length > 0 ? this.connectStage : '—') + '）');
+        + stageNow + '）');
+      if (stageNow.indexOf('读取主机能力') >= 0 && !this.relayFallback) {
+        // 握手过了、能力请求没回来 = 数据面不通（常见于 TURN/P2P 被网络挡住）。
+        // 置位降级标志，下一次连接只走服务器中继。
+        this.relayFallback = true;
+        LinkLog.write('conn', '数据面疑似不通，下次连接将降级为「仅服务器中继」');
+      }
       this.connectCancelled = true;
       this.teardownConnection();
       this.connectStage = '';

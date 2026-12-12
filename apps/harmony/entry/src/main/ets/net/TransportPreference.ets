@@ -10,6 +10,16 @@
  * 好让 Node 侧测试直接覆盖这三档，而不用把整个 AppRuntime 拖进测试。
  */
 
+/**
+ * 带内传输升级总开关（一行回滚用）。
+ *
+ * true  = 自动档按上游 v0.6.10 语义：先在中继上完成握手/认证，连上后再尝试把数据面
+ *         带内升级到 LAN/P2P/TURN；升级失败/超时保持中继连接不断。
+ * false = 完全退化为 0.17.403 的稳定路径：不声明 preferredTransports、不设置
+ *         relayFirst、不创建 TransportUpgrader（中继上认证，由主机协商传输）。
+ */
+export const HARMONY_LIVE_UPGRADE_ENABLED: boolean = true;
+
 export const TRANSPORT_AUTO: number = 0;
 export const TRANSPORT_TURN: number = 1;
 export const TRANSPORT_RELAY: number = 2;

@@ -811,12 +811,21 @@ export class HarnessAlphaClient {
         }
         const workspace: HarnessWorkspace = new HarnessWorkspace();
         workspace.workspaceId = jsonStr(record, 'workspaceId', '');
-        workspace.path = jsonStr(record, 'path', '');
+        workspace.path = jsonStr(record, 'path', '').trim();
         workspace.title = jsonStr(record, 'title', '');
         const updated: Object | undefined = record['updatedAt'];
         workspace.updatedAt = typeof updated === 'number' ? updated : 0;
-        if (workspace.workspaceId.length > 0) {
+        // 借上游 #730 的思路：没有路径、或路径是文件系统根/用户主目录这类「危险兜底」的
+        // 工作区一律不认（上游已去掉 process.cwd() 兜底，这里再拦一层，避免把根目录
+        // 当成项目根来读文件、建会话）。
+        const pathText: string = workspace.path;
+        const dangerous: boolean = pathText.length === 0 || pathText === '/' || pathText === 'C:\\'
+          || pathText === 'C:/' || pathText.indexOf('/storage/Users/currentUser') === 0
+            && pathText.split('/').length <= 4;
+        if (workspace.workspaceId.length > 0 && !dangerous) {
           out.push(workspace);
+        } else if (workspace.workspaceId.length > 0) {
+          logWarn('workspace/list: drop dangerous workspace path ' + pathText);
         }
       }
     }

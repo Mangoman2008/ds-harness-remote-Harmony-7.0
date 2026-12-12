@@ -2661,6 +2661,12 @@ export class AppRuntime {
       if (this.relayFallback) {
         preference = TRANSPORT_RELAY;
         LinkLog.write('conn', '上次在「读取主机能力」超时 → 本次强制服务器中继');
+      } else if (preference === TRANSPORT_AUTO && this.networkType === '移动数据') {
+        // 实测：蜂窝下 P2P/TURN 的握手能过、能力请求回不来（数据面被挡）。
+        // 自动档在流量下直接用服务器中继，省掉一次注定失败的 12 秒等待。
+        // 想强行走 P2P 的用户可以在设置里改成「TURN 中转」。
+        preference = TRANSPORT_RELAY;
+        LinkLog.write('conn', '蜂窝网络：自动档直接用服务器中继');
       }
       if (preference !== TRANSPORT_RELAY) {
         await this.waitForRtcBridge(2500);
@@ -2671,8 +2677,7 @@ export class AppRuntime {
       const bridgeReady: boolean = this.rtcBridge !== undefined && this.rtcBridge.isReady();
       const plan: TransportPlan = transportPlan(preference, bridgeReady);
       relayOptions.rtc = plan.useRtc ? this.rtcBridge : undefined;
-      // 蜂窝网络下「LAN」必然不可达：把它从候选里去掉，别让每次连接先空等一轮局域网探测
-      //（真机上表现为「开着流量死活连不上，切回 Wi-Fi 立刻好」）
+      // 只剩「TURN 中转」档时仍可能带 lan（自动档不会走到这里），统一剔除未连接的局域网候选
       if (this.networkType === '移动数据') {
         const filtered: string[] = [];
         for (const transport of plan.preferredTransports) {
@@ -2681,7 +2686,6 @@ export class AppRuntime {
           }
         }
         plan.preferredTransports = filtered;
-        LinkLog.write('conn', '蜂窝网络：跳过 LAN，候选=' + filtered.join(','));
       }
       relayOptions.preferredTransports = plan.preferredTransports;
       relayOptions.iceTransportPolicy = plan.iceTransportPolicy;

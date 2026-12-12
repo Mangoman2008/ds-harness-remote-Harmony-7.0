@@ -2677,7 +2677,19 @@ export class AppRuntime {
       const bridgeReady: boolean = this.rtcBridge !== undefined && this.rtcBridge.isReady();
       const plan: TransportPlan = transportPlan(preference, bridgeReady);
       relayOptions.rtc = plan.useRtc ? this.rtcBridge : undefined;
-      // 只剩「TURN 中转」档时仍可能带 lan（自动档不会走到这里），统一剔除未连接的局域网候选
+      // 自动档回到「LAN 直连 + 服务器中继」两条路：
+      // 实测在这套网络里 p2p/turn 的握手能过、数据面被挡（能力请求回不来），
+      // 把它们混进自动档只会让每次连接多一次 12 秒空等。
+      // 想用 P2P/TURN 的人可以在设置里选「TURN 中转」。
+      if (preference === TRANSPORT_AUTO) {
+        const filtered: string[] = [];
+        for (const transport of plan.preferredTransports) {
+          if (transport === 'lan' || transport === 'relay') {
+            filtered.push(transport);
+          }
+        }
+        plan.preferredTransports = filtered;
+      }
       if (this.networkType === '移动数据') {
         const filtered: string[] = [];
         for (const transport of plan.preferredTransports) {

@@ -2661,6 +2661,18 @@ export class AppRuntime {
       const bridgeReady: boolean = this.rtcBridge !== undefined && this.rtcBridge.isReady();
       const plan: TransportPlan = transportPlan(preference, bridgeReady);
       relayOptions.rtc = plan.useRtc ? this.rtcBridge : undefined;
+      // 蜂窝网络下「LAN」必然不可达：把它从候选里去掉，别让每次连接先空等一轮局域网探测
+      //（真机上表现为「开着流量死活连不上，切回 Wi-Fi 立刻好」）
+      if (this.networkType === '移动数据') {
+        const filtered: string[] = [];
+        for (const transport of plan.preferredTransports) {
+          if (transport !== 'lan') {
+            filtered.push(transport);
+          }
+        }
+        plan.preferredTransports = filtered;
+        LinkLog.write('conn', '蜂窝网络：跳过 LAN，候选=' + filtered.join(','));
+      }
       relayOptions.preferredTransports = plan.preferredTransports;
       relayOptions.iceTransportPolicy = plan.iceTransportPolicy;
       // WebRTC 要 TURN/STUN 配置时现取：接口要求 active connection，正好在 connect.accepted 之后
@@ -2910,7 +2922,8 @@ export class AppRuntime {
       const rediscover: boolean = routeRelay !== undefined && routeRelay.closeVerdict !== undefined
         && routeRelay.closeVerdict.rediscoverGateway;
       logError('connect failed');
-      LinkLog.write('conn', '连接失败 device');
+      // 以前这里只写死「device」，真实原因永远查不到；现在带上主机的原话
+      LinkLog.write('conn', '连接失败 (' + deviceId.slice(0, 8) + '): ' + errorMessage(error));
       // 「主机不在线」= 服务器已经回来了、只是主机插件还没重新注册：这不是连接失败，
       // 属于「等主机回来」的状态，不该消耗重连次数（否则 6 次很快烧完就彻底停了）。
       const failureText: string = errorMessage(error);

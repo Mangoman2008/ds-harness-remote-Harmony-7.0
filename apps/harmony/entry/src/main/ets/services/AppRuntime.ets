@@ -2656,51 +2656,10 @@ export class AppRuntime {
       relayOptions.targetDeviceId = deviceId;
       // 隐藏的 Web 桥要 onPageEnd 之后才算 ready；刚启动就点「连接」时它常常还没好，
       // 那样会直接判「桥未就绪」回落中继，用户看到的就是"明明同网段却显示中继"。
-      // 「仅服务器中继」完全不碰 WebRTC，也就不必白等一个用不上的桥。
-      let preference: number = normalizeTransportPreference(this.transportPreference);
-      if (this.relayFallback) {
-        preference = TRANSPORT_RELAY;
-        LinkLog.write('conn', '上次在「读取主机能力」超时 → 本次强制服务器中继');
-      } else if (preference === TRANSPORT_AUTO && this.networkType === '移动数据') {
-        // 实测：蜂窝下 P2P/TURN 的握手能过、能力请求回不来（数据面被挡）。
-        // 自动档在流量下直接用服务器中继，省掉一次注定失败的 12 秒等待。
-        // 想强行走 P2P 的用户可以在设置里改成「TURN 中转」。
-        preference = TRANSPORT_RELAY;
-        LinkLog.write('conn', '蜂窝网络：自动档直接用服务器中继');
-      }
-      if (preference !== TRANSPORT_RELAY) {
-        await this.waitForRtcBridge(2500);
-      }
-      if (!this.isCurrentConnectAttempt(attempt)) {
-        throw new Error('Connection cancelled');
-      }
-      const bridgeReady: boolean = this.rtcBridge !== undefined && this.rtcBridge.isReady();
-      const plan: TransportPlan = transportPlan(preference, bridgeReady);
-      relayOptions.rtc = plan.useRtc ? this.rtcBridge : undefined;
-      // 自动档回到「LAN 直连 + 服务器中继」两条路：
-      // 实测在这套网络里 p2p/turn 的握手能过、数据面被挡（能力请求回不来），
-      // 把它们混进自动档只会让每次连接多一次 12 秒空等。
-      // 想用 P2P/TURN 的人可以在设置里选「TURN 中转」。
-      if (preference === TRANSPORT_AUTO) {
-        const filtered: string[] = [];
-        for (const transport of plan.preferredTransports) {
-          if (transport === 'lan' || transport === 'relay') {
-            filtered.push(transport);
-          }
-        }
-        plan.preferredTransports = filtered;
-      }
-      if (this.networkType === '移动数据') {
-        const filtered: string[] = [];
-        for (const transport of plan.preferredTransports) {
-          if (transport !== 'lan') {
-            filtered.push(transport);
-          }
-        }
-        plan.preferredTransports = filtered;
-      }
-      relayOptions.preferredTransports = plan.preferredTransports;
-      relayOptions.iceTransportPolicy = plan.iceTransportPolicy;
+      await this.waitForRtcBridge(2500);
+      // 回到移植上游「连接方式」之前的默认行为：不向服务器声明传输偏好，
+      // 由 Host/服务器自己协商（实测这套网络里最稳）。P2P/TURN 的显式选择已下线。
+      relayOptions.rtc = this.rtcBridge;
       // WebRTC 要 TURN/STUN 配置时现取：接口要求 active connection，正好在 connect.accepted 之后
       relayOptions.fetchIceServers = (connectionId: string): Promise<string> => {
         return this.ensureApi().then((api: RemoteServerApi) => api.iceServersJson(connectionId, gatewayOrigin));

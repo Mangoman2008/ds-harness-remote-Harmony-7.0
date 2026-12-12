@@ -4464,9 +4464,6 @@ struct Index {
                   this.settingsRev = this.settingsRev + 1;
                   this.runtime.setSecretMask(this.uiSecretMask);
                 })
-              this.SettingsRow(this.tr('连接方式'), this.transportPreferenceLabel(), false, () => {
-                this.openChoice('transport');
-              })
               this.SettingsGroupTitle(this.tr('远程与主机'))
               this.SettingsRow(this.tr('DS-Bot'),
                 this.bots.length > 0 ? ('' + this.bots.length + ' ' + this.tr('个')) : this.tr('查看机器人/群组'),

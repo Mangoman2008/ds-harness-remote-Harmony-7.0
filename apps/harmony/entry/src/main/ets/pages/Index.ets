@@ -82,6 +82,8 @@ struct Index {
   @State uiChatLeadingStep: number = 1;
   @State uiCompactHistory: boolean = false;
   @State uiSecretMask: boolean = false;
+  /** 连接方式镜像：0 自动 / 1 TURN 优先 / 2 仅服务器中继。 */
+  @State uiTransport: number = 0;
   @State uiNotifications: boolean = true;
   @State uiSplitWidth: number = 0;
   /** 会话壁纸（压缩后的 JPEG base64）。 */
@@ -974,6 +976,7 @@ struct Index {
     this.canCreateDirUi = this.runtime.canCreateDirectory;
     this.uiCompactHistory = this.runtime.compactHistory;
     this.uiSecretMask = this.runtime.secretMask;
+    this.uiTransport = this.runtime.transportPreference;
     this.uiNotifications = this.runtime.notificationsEnabled;
     this.uiSplitWidth = this.runtime.splitWidth;
     this.wallpaper = this.runtime.wallpaper;
@@ -4461,6 +4464,9 @@ struct Index {
                   this.settingsRev = this.settingsRev + 1;
                   this.runtime.setSecretMask(this.uiSecretMask);
                 })
+              this.SettingsRow(this.tr('连接方式'), this.transportPreferenceLabel(), false, () => {
+                this.openChoice('transport');
+              })
               this.SettingsGroupTitle(this.tr('远程与主机'))
               this.SettingsRow(this.tr('DS-Bot'),
                 this.bots.length > 0 ? ('' + this.bots.length + ' ' + this.tr('个')) : this.tr('查看机器人/群组'),
@@ -5266,6 +5272,26 @@ struct Index {
     return this.tr('自动（分栏时紧凑）');
   }
 
+  /** 连接方式的当前档位文案（与 Android 三档一致）。 */
+  private transportPreferenceLabel(): string {
+    const value: number = this.uiTransport;
+    if (value === 1) {
+      return this.tr('TURN 中转');
+    }
+    if (value === 2) {
+      return this.tr('服务器转发');
+    }
+    return this.tr('自动（推荐）');
+  }
+
+  private transportChoices(): ThemeChoice[] {
+    return [
+      new ThemeChoice(0, this.tr('自动（推荐）'), this.tr('LAN / P2P 优先，逐级回退。')),
+      new ThemeChoice(1, this.tr('TURN 中转'), this.tr('跳过直连，TURN 优先，Relay 回退。')),
+      new ThemeChoice(2, this.tr('服务器转发'), this.tr('仅通过服务器 Relay 连接。'))
+    ];
+  }
+
   private densityChoices(): ThemeChoice[] {
     return [
       new ThemeChoice(0, this.tr('自动'), this.tr('分栏时自动收紧，单列保持宽松')),
@@ -5299,6 +5325,9 @@ struct Index {
     if (this.choiceKind === 'density') {
       return this.tr('列表密度');
     }
+    if (this.choiceKind === 'transport') {
+      return this.tr('连接方式');
+    }
     return this.tr('语言');
   }
 
@@ -5311,6 +5340,9 @@ struct Index {
     }
     if (this.choiceKind === 'density') {
       return this.densityChoices();
+    }
+    if (this.choiceKind === 'transport') {
+      return this.transportChoices();
     }
     return this.languageChoices();
   }
@@ -5325,6 +5357,9 @@ struct Index {
     if (this.choiceKind === 'density') {
       return this.runtime.layoutDensity;
     }
+    if (this.choiceKind === 'transport') {
+      return this.uiTransport;
+    }
     return this.languageMode;
   }
 
@@ -5335,6 +5370,10 @@ struct Index {
       this.runtime.setTextScaleMode(value);
     } else if (this.choiceKind === 'density') {
       this.runtime.setLayoutDensity(value);
+    } else if (this.choiceKind === 'transport') {
+      // 只落盘，下次连接生效；当前连接不强制重连。
+      this.uiTransport = value;
+      this.runtime.setTransportPreference(value).catch(() => undefined);
     } else {
       this.runtime.setLanguageMode(value);
     }

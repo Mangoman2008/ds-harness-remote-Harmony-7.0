@@ -8,6 +8,7 @@ import { RemoteServerApi, RemoteApiError, AccountMembership, normalizeServerUrl,
   QrLoginPoll, OAuthProvider, HostPresence, HostGatewayRoute, initClientVersion, clientVersion } from '../net/ServerApi';
 import { CloseVerdict, RelayConnectionInfo, RelayTransport, RelayTransportOptions } from '../net/RelayTransport';
 import { SecureTransport } from '../net/SecureTransport';
+import { normalizeTransportPreference, TRANSPORT_AUTO, TRANSPORT_RELAY, TransportPlan, transportPlan } from '../net/TransportPreference';
 import { RemoteClientCore, RemoteClientError } from '../net/RemoteClientCore';
 import { RemoteGateway, RemoteGatewayError, RemoteHostFeatures } from '../net/RemoteGateway';
 import { TerminalAttachment, TerminalDimensions, TerminalInfo, TerminalSession } from '../net/TerminalSession';
@@ -34,6 +35,7 @@ import { randomId } from '../crypto/Bytes';
 import { logInfo, logWarn, logError } from '../util/Log';
 import { setEnglish, resolveEnglish, systemEnglish } from './I18n';
 import { RtcBridge } from './RtcBridge';
+import { ConnectAttemptGuard } from './ConnectAttemptGuard';
 import { NetworkMonitor, networkTypeLabel } from './NetworkMonitor';
 import { NetTrace, TraceSample } from '../util/NetTrace';
 import { LinkLog } from './LinkLog';
@@ -299,6 +301,9 @@ export class AppRuntime {
    *  concurrent refreshes would log the user out for good. */
   private authPromise: Promise<RemoteServerApi> | undefined = undefined;
   private connectCancelled: boolean = false;
+  /** 每次 connectDevice 的代际；旧异步尝试不得触碰新连接的共享状态。 */
+  private readonly connectAttempts: ConnectAttemptGuard = new ConnectAttemptGuard();
+  private activeConnectAttempt: number = 0;
   /**
    * 「已为哪台主机做过换网关重试」的一次性闸门。
    *
@@ -387,6 +392,8 @@ export class AppRuntime {
   compactHistory: boolean = false;
   /** 已发送文本里的 Key/Token 默认打码（点气泡可看原文）。 */
   secretMask: boolean = true;
+  /** 连接方式：0 自动 / 1 TURN 优先 / 2 仅服务器中继（设置页可切换）。 */
+  transportPreference: number = TRANSPORT_AUTO;
   /** 本轮开始时刻/步数：用来看「这一轮跑了多久、走了几步」。 */
   private turnStartedAt: number = 0;
   private turnSteps: number = 0;
@@ -892,6 +899,7 @@ export class AppRuntime {
       this.showInspector = this.store.loadShowInspector();
       this.compactHistory = this.store.loadCompactHistory();
       this.secretMask = this.store.loadSecretMask();
+      this.transportPreference = this.store.loadTransportPreference();
     this.wallpaper = this.store.loadWallpaper();
     this.wallpaperDim = this.store.loadWallpaperDim();
     this.webConsoleUrl = this.store.loadWebConsoleUrl();
@@ -2552,12 +2560,14 @@ export class AppRuntime {
       this.teardownConnection();
       this.keepAliveDeviceId = '';
     }
+    const attempt: number = this.connectAttempts.begin();
+    this.activeConnectAttempt = attempt;
     this.connectCancelled = false;
     this.lastDeviceId = deviceId;
     this.phase = PHASE_CONNECTING;
     this.errorMsg = '';
     this.notify();
-    this.armConnectDeadline(deviceId);
+    this.armConnectDeadline(deviceId, attempt);
     // 网关（分线路由）相关状态：整段连接只在这一次调用里用，失败路径也要能读到。
     let routeKey: string = '';
     let serverBase: string = '';
@@ -2569,6 +2579,25 @@ export class AppRuntime {
     let staleRoute: boolean = false;
     let gatewayRetry: boolean = false;
     let gatewayRetryToStandard: boolean = false;
+    let attemptCore: RemoteClientCore | undefined = undefined;
+    let attemptHarness: HarnessAlphaClient | undefined = undefined;
+    const discardStaleAttempt = (): void => {
+      if (attemptHarness !== undefined) {
+        attemptHarness.close(false).catch(() => undefined);
+      }
+      if (attemptCore !== undefined) {
+        attemptCore.close();
+      }
+      if (routeRelay !== undefined) {
+        if (routeRelay === this.activeRelay) {
+          this.activeRelay = undefined;
+        }
+        if (routeRelay === this.pendingRelay) {
+          this.pendingRelay = undefined;
+        }
+        routeRelay.close();
+      }
+    };
     try {
       const config: StoredServerConfig | undefined = this.config;
       const identity: DeviceIdentity | undefined = this.identity;
@@ -2610,7 +2639,7 @@ export class AppRuntime {
         gatewayOrigin = route.origin;
         discoveryFailed = route.failed;
       }
-      if (this.config !== config || this.connectCancelled) {
+      if (this.config !== config || !this.isCurrentConnectAttempt(attempt)) {
         throw new Error('Connection cancelled');
       }
       // 先把中继/控制通道的建连预热起来，和下面的 REST 查询并行跑：
@@ -2621,14 +2650,29 @@ export class AppRuntime {
       relayOptions.targetDeviceId = deviceId;
       // 隐藏的 Web 桥要 onPageEnd 之后才算 ready；刚启动就点「连接」时它常常还没好，
       // 那样会直接判「桥未就绪」回落中继，用户看到的就是"明明同网段却显示中继"。
-      await this.waitForRtcBridge(2500);
-      relayOptions.rtc = this.rtcBridge;
+      // 「仅服务器中继」完全不碰 WebRTC，也就不必白等一个用不上的桥。
+      const preference: number = normalizeTransportPreference(this.transportPreference);
+      if (preference !== TRANSPORT_RELAY) {
+        await this.waitForRtcBridge(2500);
+      }
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        throw new Error('Connection cancelled');
+      }
+      const bridgeReady: boolean = this.rtcBridge !== undefined && this.rtcBridge.isReady();
+      const plan: TransportPlan = transportPlan(preference, bridgeReady);
+      relayOptions.rtc = plan.useRtc ? this.rtcBridge : undefined;
+      relayOptions.preferredTransports = plan.preferredTransports;
+      relayOptions.iceTransportPolicy = plan.iceTransportPolicy;
       // WebRTC 要 TURN/STUN 配置时现取：接口要求 active connection，正好在 connect.accepted 之后
       relayOptions.fetchIceServers = (connectionId: string): Promise<string> => {
         return this.ensureApi().then((api: RemoteServerApi) => api.iceServersJson(connectionId, gatewayOrigin));
       };
       let relay: RelayTransport = new RelayTransport(websocketUrl(gatewayOrigin), relayOptions);
       routeRelay = relay;
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        relay.close();
+        throw new Error('Connection cancelled');
+      }
       this.pendingRelay = relay;
       const tokenFresh: boolean = credentials.accessTokenExpiresAt - Date.now() > 120000;
       this.setConnectStage('读取主机信息…');
@@ -2681,18 +2725,33 @@ export class AppRuntime {
         relayOptions.accessToken = current !== undefined ? current.accessToken : credentials.accessToken;
         relay = new RelayTransport(websocketUrl(gatewayOrigin), relayOptions);
         routeRelay = relay;
+        if (!this.isCurrentConnectAttempt(attempt)) {
+          relay.close();
+          throw new Error('Connection cancelled');
+        }
         this.pendingRelay = relay;
       }
       const secure: SecureTransport = new SecureTransport(relay, identity, host, pinnedHostKey);
       // 通道所有权交给 SecureTransport → Core，之后由 teardownConnection 关
-      this.pendingRelay = undefined;
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        relay.close();
+        throw new Error('Connection cancelled');
+      }
+      if (this.pendingRelay === relay) {
+        this.pendingRelay = undefined;
+      }
       // 留着引用只为断线时读关闭判词（RelayTransport.closeVerdict）：
       // 4003/授权失败要靠它决定「停止自动重连」。
       this.activeRelay = relay;
       const core: RemoteClientCore = new RemoteClientCore(secure, 45000);
+      attemptCore = core;
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        core.close();
+        throw new Error('Connection cancelled');
+      }
       this.core = core;
       this.unsubscribeClose = core.onClose((error: Error | undefined) => {
-        if (this.core !== core) {
+        if (this.core !== core || this.activeConnectAttempt !== attempt) {
           return;
         }
         // 连上以后服务器才喊「重新选路」：这条线路的缓存已经作废，
@@ -2716,11 +2775,12 @@ export class AppRuntime {
       this.gatewayRetryDeviceId = '';
       this.gatewayFallbackDeviceId = '';
       const tSecure: number = Date.now();
-      if (this.connectCancelled) {
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        discardStaleAttempt();
         return;
       }
       // ICE 体检只用于诊断，绝不能挡在连接主链路上（慢链路下单次 HTTP 可能几十秒）
-      this.probeIceConfig(relay, gatewayOrigin).catch(() => undefined);
+      this.probeIceConfig(relay, gatewayOrigin, attempt).catch(() => undefined);
       this.setConnectStage('读取主机能力…');
       const gateway: RemoteGateway = new RemoteGateway(core);
       this.activeGateway = gateway;
@@ -2737,13 +2797,19 @@ export class AppRuntime {
       }
       logInfo('host features: sessionFormat=' + features.sessionFormat + ' apiProxy=' + features.apiProxy
         + ' remoteGateway=' + features.remoteGateway + ' caps=' + features.capabilities.join(','));
-      if (this.connectCancelled) {
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        discardStaleAttempt();
         return;
       }
       const harness: HarnessAlphaClient =
         new HarnessAlphaClient(core, features.sessionFormat, (frame: HarnessClientFrame) => {
           this.handleFrame(frame);
         });
+      attemptHarness = harness;
+      if (!this.isCurrentConnectAttempt(attempt) || this.core !== core) {
+        harness.close(false).catch(() => undefined);
+        throw new Error('Connection cancelled');
+      }
       this.harness = harness;
       // 0.6.8 起主机才会声明 workspace.git.read.v1：据此决定要不要露出「Git 审查」入口
       harness.setHostCapabilities(features.capabilities);
@@ -2753,7 +2819,8 @@ export class AppRuntime {
       NetTrace.record('connect 分段', tHarness - t0,
         '设备信息 ' + (tDevice - t0) + 'ms · 中继+握手 ' + (tSecure - tRelay) + 'ms'
         + ' · 订阅 ' + (tHarness - tSecure) + 'ms', true);
-      if (this.connectCancelled) {
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        discardStaleAttempt();
         return;
       }
       // Enter the chat as soon as the secure harness channel is live: the session
@@ -2824,6 +2891,9 @@ export class AppRuntime {
       this.phase = PHASE_CHAT;
       this.notify();
       await this.loadSessionsAfterConnect();
+      if (!this.isCurrentConnectAttempt(attempt) || this.harness !== harness) {
+        return;
+      }
       // 工作区快照实测要 6.4 秒，且与会话列表/首帧抢同一条中继：挪到首屏之后再做，
       // 抽屉打开时也会各自再拉一次，用户几乎察觉不到。
       setTimeout(() => {
@@ -2833,6 +2903,10 @@ export class AppRuntime {
       }, 4000);
       return;
     } catch (error) {
+      if (!this.isCurrentConnectAttempt(attempt)) {
+        discardStaleAttempt();
+        return;
+      }
       const rediscover: boolean = routeRelay !== undefined && routeRelay.closeVerdict !== undefined
         && routeRelay.closeVerdict.rediscoverGateway;
       logError('connect failed');
@@ -2861,12 +2935,12 @@ export class AppRuntime {
         gatewayRetryToStandard = true;
       }
       // 换址重试只做一次：闸门按主机记，重试仍失败就落回普通失败/退避路径，不会热循环。
-      gatewayRetry = staleRoute && !this.connectCancelled && deviceId === this.lastDeviceId
+      gatewayRetry = staleRoute && this.isCurrentConnectAttempt(attempt) && deviceId === this.lastDeviceId
         && this.gatewayRetryDeviceId !== deviceId;
       if (gatewayRetry) {
         this.gatewayRetryDeviceId = deviceId;
       }
-      if (hostOffline && !this.connectCancelled) {
+      if (hostOffline && this.isCurrentConnectAttempt(attempt)) {
         if (this.offlineWaitSince === 0) {
           this.offlineWaitSince = Date.now();
         }
@@ -2877,15 +2951,15 @@ export class AppRuntime {
           this.offlineWaitSince = 0;
         }
       }
-      const autoRetry: boolean = !this.connectCancelled && deviceId === this.lastDeviceId
+      const autoRetry: boolean = this.isCurrentConnectAttempt(attempt) && deviceId === this.lastDeviceId
         && !gatewayRetry && (this.reconnectAttempt > 0 || this.autoRecovering);
-      if (!this.connectCancelled && !autoRetry && !gatewayRetry) {
+      if (this.isCurrentConnectAttempt(attempt) && !autoRetry && !gatewayRetry) {
         this.errorMsg = errorMessage(error);
         this.setRetry('重新连接', () => {
           this.connectDevice(deviceId);
         });
       }
-      this.teardownConnection();
+      this.teardownConnection(false, attempt);
       if (this.phase !== PHASE_DEVICES) {
         this.phase = PHASE_DEVICES;
       }
@@ -2914,7 +2988,7 @@ export class AppRuntime {
         this.scheduleReconnect(deviceId, delay);
       }
     } finally {
-      this.clearConnectDeadline();
+      this.clearConnectDeadline(attempt);
     }
     if (gatewayRetry) {
       // 缓存已清掉：下一次 connectDevice 要么直接回退标准地址，要么重新向 Server 查询线路。
@@ -2925,14 +2999,18 @@ export class AppRuntime {
     this.notify();
   }
 
+  private isCurrentConnectAttempt(attempt: number): boolean {
+    return this.activeConnectAttempt === attempt && this.connectAttempts.isCurrent(attempt);
+  }
+
   /** 起连接看门狗：不这么做的话，某条路径卡住会让界面永远停在「正在连接」。 */
-  private armConnectDeadline(deviceId: string): void {
+  private armConnectDeadline(deviceId: string, attempt: number): void {
     this.clearConnectDeadline();
     this.connectDeadlineTimer = setTimeout(() => {
-      this.connectDeadlineTimer = -1;
-      if (this.phase !== PHASE_CONNECTING) {
+      if (!this.isCurrentConnectAttempt(attempt) || this.phase !== PHASE_CONNECTING) {
         return;
       }
+      this.connectDeadlineTimer = -1;
       const seconds: number = Math.round(AppRuntime.CONNECT_DEADLINE_MS / 1000);
       logWarn('connect deadline hit after ' + seconds + 's');
       LinkLog.write('conn', '连接超过 ' + seconds + ' 秒没完成，判超时并放弃（stage='
@@ -2949,7 +3027,10 @@ export class AppRuntime {
     }, AppRuntime.CONNECT_DEADLINE_MS);
   }
 
-  private clearConnectDeadline(): void {
+  private clearConnectDeadline(attempt?: number): void {
+    if (attempt !== undefined && attempt !== this.activeConnectAttempt) {
+      return;
+    }
     if (this.connectDeadlineTimer !== -1) {
       clearTimeout(this.connectDeadlineTimer);
       this.connectDeadlineTimer = -1;
@@ -5996,12 +6077,15 @@ export class AppRuntime {
   }
 
   /** 探测服务端是否给本连接下发 TURN/STUN 配置，供后续 WebRTC 直连使用。 */
-  private async probeIceConfig(relay: RelayTransport, gatewayOrigin: string): Promise<void> {
+  private async probeIceConfig(relay: RelayTransport, gatewayOrigin: string, attempt: number): Promise<void> {
     try {
       const info: RelayConnectionInfo = relay.connectionInfo();
       const api: RemoteServerApi = await this.ensureApi();
       // 连接专属的 TURN 凭据跟控制通道走同一条线路（pro 线路的主机只认 pro 的接口）。
       const ice: string = await api.iceServersJson(info.connectionId, gatewayOrigin);
+      if (!this.isCurrentConnectAttempt(attempt) || this.activeRelay !== relay) {
+        return;
+      }
       if (ice.length === 0) {
         logInfo('turn/credentials -> empty（服务端未配置 TURN/STUN，直连不可用）');
         return;
@@ -6504,7 +6588,17 @@ export class AppRuntime {
     this.refreshProjections().catch(() => undefined);
   }
 
-  private teardownConnection(): void {
+  private teardownConnection(cancelAttempt: boolean = true, ownerAttempt?: number): void {
+    if (ownerAttempt !== undefined && !this.isCurrentConnectAttempt(ownerAttempt)) {
+      return;
+    }
+    // 先清当前代的看门狗，再使旧异步尝试失效；其 finally 不能清理后来者的 deadline。
+    this.clearConnectDeadline();
+    if (cancelAttempt) {
+      this.connectCancelled = true;
+      this.connectAttempts.invalidate();
+      this.activeConnectAttempt = 0;
+    }
     // 连接没了就别再占着长时任务（通知栏那条也会跟着消失）
     KeepAlive.stop().catch(() => undefined);
     const unsubscribe: (() => void) | undefined = this.unsubscribeClose;
@@ -7378,6 +7472,22 @@ export class AppRuntime {
   setSecretMask(enabled: boolean): void {
     this.secretMask = enabled;
     this.store.saveSecretMask(enabled);
+    this.notify();
+  }
+
+  /**
+   * 切换连接方式（0 自动 / 1 TURN 优先 / 2 仅服务器中继）。
+   *
+   * 只落盘并更新偏好，**不动当前连接**：下次 connectDevice 才按新档位建连，
+   * 用户不需要为了改一个设置被强制断线重连。
+   */
+  async setTransportPreference(value: number): Promise<void> {
+    const next: number = normalizeTransportPreference(value);
+    if (next === this.transportPreference) {
+      return;
+    }
+    this.transportPreference = next;
+    this.store.saveTransportPreference(next);
     this.notify();
   }
 

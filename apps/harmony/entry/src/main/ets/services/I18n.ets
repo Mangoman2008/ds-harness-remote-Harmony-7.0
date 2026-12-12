@@ -262,6 +262,11 @@ function buildEnglish(): Map<string, string> {
   map.set('助手回复', 'Assistant reply');
   map.set('图片加载中…', 'Loading image…');
   map.set('图片加载失败', 'Image failed to load');
+  map.set('加载超时（Host 无响应）', 'Load timed out (Host did not respond)');
+  map.set('图片服务返回', 'Image service returned');
+  map.set('图片读取超过上限', 'Image read exceeded the limit');
+  map.set('读取图片失败', 'Could not read the image');
+  map.set('图片为空', 'The image is empty');
   map.set('无法打开链接', 'Could not open link');
   // —— 登录 / 设备页补漏 ——
   map.set('未配置服务器', 'No server configured');

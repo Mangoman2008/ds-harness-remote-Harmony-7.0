@@ -3495,6 +3495,27 @@ export class AppRuntime {
     }
   }
 
+  /**
+   * 经 Host loopback 白名单端口拉一张图片（base64）。
+   * 用于把图片发布在 Host `127.0.0.1:<port>` 上的插件；端口不在 Host 的
+   * `loopback.ports` 白名单里时，Host 会拒绝，这里原样抛出由界面显示失败原因。
+   */
+  async readHostImage(port: number, path: string): Promise<string> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    if (harness === undefined) {
+      throw new Error('尚未连接主机');
+    }
+    try {
+      const base64: string = await harness.loopbackHttpGet(port, path);
+      LinkLog.write('img', 'loopback 读到 ' + port + path);
+      return base64;
+    } catch (error) {
+      // 只留一行原因：给界面显示，也方便在日志里对上「为什么这张图没出来」。
+      LinkLog.write('img', 'loopback 失败 ' + port + path + ' :: ' + errorMessage(error));
+      throw asError(error);
+    }
+  }
+
   /** 用 DS-Bot 的 markdown-image 读图（按 Bot 会话校验路径）；读不到返回空串。 */
   /**
    * 用「cwd 是这张图所在目录前缀」的其他会话去读。
@@ -3605,8 +3626,13 @@ export class AppRuntime {
       }
       this.notifiedInteractions.add(key);
     }
+    // 默认渠道是「静默」级别：只进通知栏、不响不震。审批/提问要人立刻处理，
+    // 注册成社交通信渠道（LEVEL_HIGH：状态栏图标 + 横幅 + 声音）。
+    // 与 KeepAlive 的 LIVE_VIEW 槽位不冲突：两者的 notificationId 不同。
+    notificationManager.addSlot(notificationManager.SlotType.SOCIAL_COMMUNICATION).catch(() => undefined);
     const request: notificationManager.NotificationRequest = {
       id: 102,
+      notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: {

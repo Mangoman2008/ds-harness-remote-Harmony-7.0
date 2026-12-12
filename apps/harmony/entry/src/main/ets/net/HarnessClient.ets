@@ -1,12 +1,14 @@
 import { RemoteClientCore } from './RemoteClientCore';
 import { logInfo, logWarn, logError } from '../util/Log';
-import { RemoteGateway, RemoteGatewayError, RemoteGatewayStream, StreamHandler } from './RemoteGateway';
+import { RemoteGateway, RemoteGatewayError, RemoteGatewayStream, StreamHandler, toGatewayError } from './RemoteGateway';
 import { jsonStr, jsonNum, asArray, asBool, asRecord } from '../protocol/Types';
 import { util } from '@kit.ArkTS';
+import { randomId } from '../crypto/Bytes';
 import { HostPluginBundle, readPluginInventory } from './PluginInventory';
 import { parsePluginSettings } from './PluginSettings';
 import { NetTrace } from '../util/NetTrace';
 import { LinkLog } from '../services/LinkLog';
+import { t } from '../services/I18n';
 
 /** 工作区 Git 改动的一项（`workspace.git.status`）。 */
 export class WorkspaceGitFile {
@@ -925,6 +927,116 @@ export class HarnessAlphaClient {
     const data: string = root !== undefined ? jsonStr(root, 'data', '') : '';
     logInfo('workspaceFiles/readBytes ok bytes(base64)=' + data.length);
     return data;
+  }
+
+  /**
+   * 经 Host 的 loopback 白名单端口拉取一张图片（返回标准 base64）。
+   * 用于把图片发布在 Host `127.0.0.1:<port>` 上的插件；端口须在 Host Remote
+   * 设置的 `loopback.ports` 白名单里。Host 未声明该能力或端口不允许时会抛错，
+   * 由调用方降级成「图片加载失败」。
+   */
+  async loopbackHttpGet(port: number, path: string): Promise<string> {
+    const id: string = randomId();
+    const openArgs: Record<string, Object> = {
+      'op': 'http.open',
+      'id': id,
+      'port': port,
+      'path': path,
+      'method': 'GET',
+      'headers': []
+    };
+    const opened: Record<string, Object> | undefined = asRecord(await this.loopbackCall(openArgs));
+    let status: number = 0;
+    if (opened !== undefined) {
+      const rawStatus: Object | undefined = opened['status'];
+      if (typeof rawStatus === 'number') {
+        status = rawStatus as number;
+      }
+    }
+    if (status < 200 || status >= 300) {
+      await this.closeLoopback(id);
+      throw new RemoteGatewayError('LOOPBACK_HTTP', t('图片服务返回') + ' ' + status);
+    }
+    logInfo('loopback open ok status=' + status + ' path=' + path);
+    // 每段 http.read 是独立补齐的 base64，直接字符串拼接会因 padding 错位；先逐段解码再整体重编码。
+    const helper: util.Base64Helper = new util.Base64Helper();
+    const parts: Uint8Array[] = [];
+    let done: boolean = false;
+    let rounds: number = 0;
+    try {
+      while (!done) {
+        rounds = rounds + 1;
+        if (rounds > 40) {
+          throw new RemoteGatewayError('LOOPBACK_LOOP', t('图片读取超过上限'));
+        }
+        const readArgs: Record<string, Object> = { 'op': 'http.read', 'id': id };
+        const read: Record<string, Object> | undefined = asRecord(await this.loopbackCall(readArgs));
+        if (read === undefined) {
+          throw new RemoteGatewayError('LOOPBACK_READ', t('读取图片失败'));
+        }
+        const segment: string = jsonStr(read, 'data', '');
+        if (segment.length > 0) {
+          parts.push(helper.decodeSync(segment));
+        }
+        done = read['done'] === true;
+        logInfo('loopback read round=' + rounds + ' seg=' + segment.length + ' done=' + String(done));
+      }
+    } finally {
+      await this.closeLoopback(id);
+    }
+    let total: number = 0;
+    for (const part of parts) {
+      total += part.length;
+    }
+    if (total === 0) {
+      throw new RemoteGatewayError('LOOPBACK_EMPTY', t('图片为空'));
+    }
+    const all: Uint8Array = new Uint8Array(total);
+    let offset: number = 0;
+    for (const part of parts) {
+      all.set(part, offset);
+      offset += part.length;
+    }
+    logInfo('loopback image bytes=' + total);
+    return helper.encodeToStringSync(all);
+  }
+
+  /**
+   * 调 Host 的顶层 RPC `loopback.call`：该方法直接吃 LoopbackRequest，
+   * 不像 harness.remote.call 的 endpoint 那样由 callValue 包一层 `{ args }`。
+   */
+  private async loopbackCall(request: Record<string, Object>): Promise<Object> {
+    let response: Object;
+    try {
+      response = await this.core.rpc('loopback.call', request, 20000);
+    } catch (error) {
+      throw toGatewayError(error);
+    }
+    const root: Record<string, Object> | undefined = asRecord(response);
+    if (root !== undefined) {
+      const okValue: Object | undefined = root['ok'];
+      if (okValue === true) {
+        const value: Object | undefined = root['value'];
+        return value !== undefined ? value : new Object();
+      }
+      if (okValue === false) {
+        const error: Record<string, Object> | undefined = asRecord(root['error']);
+        if (error !== undefined) {
+          throw new RemoteGatewayError(jsonStr(error, 'code', 'internal'),
+            jsonStr(error, 'message', 'The Host rejected the loopback request.'));
+        }
+      }
+    }
+    return response;
+  }
+
+  private async closeLoopback(id: string): Promise<void> {
+    try {
+      const closeArgs: Record<string, Object> = { 'op': 'close', 'id': id };
+      await this.loopbackCall(closeArgs);
+    } catch (error) {
+      // 关闭失败不影响结果，忽略。
+    }
   }
 
   /** 主机上某个文件多大（字节）；拿不到返回 0。 */

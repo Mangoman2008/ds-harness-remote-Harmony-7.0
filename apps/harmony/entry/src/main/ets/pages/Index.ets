@@ -10493,7 +10493,7 @@ struct Index {
     this.previewTitle = title.length > 0 ? title : (src.startsWith('data:')
       ? this.tr('图片预览')
       : src.substring(src.lastIndexOf('/') + 1));
-    if (!isRemoteImage(src) && !this.images.has(src)) {
+    if (!(isRemoteImage(src) && parseHostImage(src) === undefined) && !this.images.has(src)) {
       // 慢链路下 300ms 定时器会落空，改成立即开、overlay 自己显示 loading
       this.loadMdImage(src);
     }
@@ -10588,7 +10588,7 @@ struct Index {
         .onClick(() => {
           this.previewActive = false;
         })
-      if (isRemoteImage(this.previewSrc)) {
+      if (isRemoteImage(this.previewSrc) && parseHostImage(this.previewSrc) === undefined) {
         Image(this.previewSrc)
           .width('100%')
           .height('100%')
@@ -10657,7 +10657,7 @@ struct Index {
             )
           )
       }
-      if (!isRemoteImage(this.previewSrc) && !this.previewReady()) {
+      if (!(isRemoteImage(this.previewSrc) && parseHostImage(this.previewSrc) === undefined) && !this.previewReady()) {
         Column({ space: 10 }) {
           LoadingProgress()
             .width(28)
@@ -10706,11 +10706,11 @@ struct Index {
     .height('100%')
   }
 
-  /** 消息里的图片：远端链接直接交给 Image，主机本地路径走 workspaceFiles/readBytes。 */
+  /** 消息里的图片：远端链接直接交给 Image；主机本地路径走 workspaceFiles/readBytes；Host loopback 图片走 loopback。 */
   @Builder
   MdImage(line: MdLine) {
     Column({ space: 4 }) {
-      if (isRemoteImage(line.imageSrc)) {
+      if (isRemoteImage(line.imageSrc) && parseHostImage(line.imageSrc) === undefined) {
         Image(line.imageSrc)
           .width('100%')
           .constraintSize({ maxHeight: 420 })
@@ -10738,6 +10738,11 @@ struct Index {
             Text(t('图片加载失败'))
               .fontSize(12)
               .fontColor(this.pal().text2)
+            Text(this.images.errorOf(line.imageSrc))
+              .fontSize(10)
+              .fontColor(this.pal().danger)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(line.imageSrc)
               .fontSize(10)
               .fontColor(this.pal().text3)
@@ -10789,9 +10794,13 @@ struct Index {
     })
   }
 
-  /** 懒加载：只对主机本地路径发请求，远端链接由 Image 自己拉。 */
+  /** 懒加载：主机本地路径走 readBytes；Host 127.0.0.1 图片走 loopback；真远端由 Image 自己拉。 */
   private loadMdImage(src: string): void {
-    if (src.length === 0 || isRemoteImage(src)) {
+    if (src.length === 0) {
+      return;
+    }
+    const host: HostImageTarget | undefined = parseHostImage(src);
+    if (host === undefined && isRemoteImage(src)) {
       return;
     }
     if (this.images.has(src) || this.images.isPending(src)) {
@@ -10802,15 +10811,38 @@ struct Index {
       return;
     }
     this.images.markPending(src);
-    this.runtime.readImageBase64(src).then((base64: string) => {
+    // 主机没声明 loopback 能力 / 端口不在白名单时 RPC 会立刻报错；但主机无响应时不能一直停在“加载中”。
+    let settled: boolean = false;
+    const timer: number = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      this.images.fail(src, this.tr('加载超时（Host 无响应）'));
+      this.imageVersion = this.imageVersion + 1;
+    }, 15000);
+    const load: Promise<string> = host !== undefined
+      ? this.runtime.readHostImage(host.port, host.path)
+      : this.runtime.readImageBase64(src);
+    load.then((base64: string) => {
       if (base64.length === 0) {
         throw new Error('empty');
       }
       return decodeBase64Image(base64);
     }).then((pixel: PixelMap) => {
+      clearTimeout(timer);
+      if (settled) {
+        return;
+      }
+      settled = true;
       this.images.put(src, pixel);
       this.imageVersion = this.imageVersion + 1;
     }).catch((error: Error) => {
+      clearTimeout(timer);
+      if (settled) {
+        return;
+      }
+      settled = true;
       logWarn('md image failed: ' + src + ' — ' + errorMessage(error));
       this.images.fail(src, errorMessage(error));
       this.imageVersion = this.imageVersion + 1;
@@ -16597,6 +16629,45 @@ function imageDataUri(base64: string): string {
 
 function isRemoteImage(src: string): boolean {
   return src.startsWith('http://') || src.startsWith('https://') || src.startsWith('data:');
+}
+
+/** Host 本机图片地址（`http://127.0.0.1:<port>/…` 或 localhost），须经 loopback 通道拉取。 */
+class HostImageTarget {
+  port: number = 0;
+  path: string = '';
+}
+
+function parseHostImage(src: string): HostImageTarget | undefined {
+  const prefix: string = 'http://';
+  if (!src.startsWith(prefix)) {
+    return undefined;
+  }
+  const rest: string = src.substring(prefix.length);
+  const slash: number = rest.indexOf('/');
+  if (slash < 0) {
+    return undefined;
+  }
+  const hostPort: string = rest.substring(0, slash);
+  const colon: number = hostPort.lastIndexOf(':');
+  if (colon < 0) {
+    return undefined;
+  }
+  const host: string = hostPort.substring(0, colon);
+  if (host !== '127.0.0.1' && host !== 'localhost') {
+    return undefined;
+  }
+  const portText: string = hostPort.substring(colon + 1);
+  if (!/^\d+$/.test(portText)) {
+    return undefined;
+  }
+  const port: number = Number(portText);
+  if (port < 1024 || port > 65535) {
+    return undefined;
+  }
+  const target: HostImageTarget = new HostImageTarget();
+  target.port = port;
+  target.path = '/' + rest.substring(slash + 1);
+  return target;
 }
 
 /** base64 → PixelMap；主机 readBytes 给的是标准 base64。 */

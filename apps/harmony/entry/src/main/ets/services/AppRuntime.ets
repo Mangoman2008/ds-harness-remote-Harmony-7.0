@@ -4928,6 +4928,9 @@ export class AppRuntime {
 
   /** 把 Host 的 agentTeam 投影落到运行时状态（UI 从这里镜像）。 */
   private applyAgentTeamState(state: HostAgentTeamState): void {
+    LinkLog.write('team', 'agentTeam supported=' + (state.supported ? 1 : 0)
+      + ' enabled=' + (state.enabled ? 1 : 0) + ' members=' + state.members
+      + ' tasks=' + state.tasks);
     this.agentTeamChecked = true;
     this.agentTeamSupported = state.supported;
     if (!state.supported) {
@@ -7086,6 +7089,34 @@ export class AppRuntime {
       monitor.refreshDefaultNet();
     }
     this.probeLinkOnForeground();
+    // 断在设备列表（主机重启/临时离线）时，回前台自动再试一次：
+    // 以前必须手动点「连接」或杀掉重开，体验上就是「都连不上」。
+    this.retryConnectOnForeground();
+  }
+
+  /** 回前台自动重连：仅在「停在设备列表、有上次主机、当前没连接」时试一次，10 秒内不重复。 */
+  private foregroundRetryAt: number = 0;
+
+  private retryConnectOnForeground(): void {
+    if (this.phase !== PHASE_DEVICES || this.connectedDeviceId.length > 0
+      || this.reconnecting || this.core !== undefined) {
+      return;
+    }
+    const target: string = this.lastHostDeviceId();
+    if (target.length === 0) {
+      return;
+    }
+    if (Date.now() - this.foregroundRetryAt < 10000) {
+      return;
+    }
+    this.foregroundRetryAt = Date.now();
+    LinkLog.write('conn', '回前台自动重连 ' + target.slice(0, 8));
+    this.connectDevice(target).catch(() => undefined);
+  }
+
+  /** 上次连接的主机 id（没有就是空）。 */
+  private lastHostDeviceId(): string {
+    return this.lastDeviceId;
   }
 
   /**

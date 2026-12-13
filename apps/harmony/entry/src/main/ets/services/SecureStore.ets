@@ -871,12 +871,20 @@ export class SecureStore {
    * 空串 = 没有缓存（下次建连时现查）。
    */
   loadHostGateway(scope: string): string {
-    return this.getSync(hostGatewayKey(scope), '');
+    // 值格式是 `写入时间|网关地址`：网关会被运维搬迁，缓存必须有保鲜期（上游 0.6.11：5 分钟）。
+    const raw: string = this.getSync(hostGatewayKey(scope), '');
+    const split: number = raw.indexOf('|');
+    if (split <= 0) {
+      return '';
+    }
+    const age: number = Date.now() - Number(raw.substring(0, split));
+    return age >= 0 && age < 5 * 60000 ? raw.substring(split + 1) : '';
   }
 
   /** 缓存网关地址；传空串等于清除。 */
   async saveHostGateway(scope: string, origin: string): Promise<void> {
-    await this.putSync(hostGatewayKey(scope), origin);
+    const value: string = origin === '' ? '' : Date.now().toString() + '|' + origin;
+    await this.putSync(hostGatewayKey(scope), value);
   }
 
   /** 缓存的主机信息（重连用）；没有就是空串。 */

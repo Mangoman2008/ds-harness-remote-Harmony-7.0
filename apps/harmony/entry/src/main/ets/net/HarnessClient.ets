@@ -1,3 +1,4 @@
+import { ImageLoad } from '../util/ImageLoad';
 import { RemoteClientCore } from './RemoteClientCore';
 import { logInfo, logWarn, logError } from '../util/Log';
 import { RemoteGateway, RemoteGatewayError, RemoteGatewayStream, StreamHandler, toGatewayError } from './RemoteGateway';
@@ -935,7 +936,7 @@ export class HarnessAlphaClient {
    * 设置的 `loopback.ports` 白名单里。Host 未声明该能力或端口不允许时会抛错，
    * 由调用方降级成「图片加载失败」。
    */
-  async loopbackHttpGet(port: number, path: string): Promise<string> {
+  async loopbackHttpGet(port: number, path: string, task: ImageLoad): Promise<string> {
     const id: string = randomId();
     const openArgs: Record<string, Object> = {
       'op': 'http.open',
@@ -945,25 +946,28 @@ export class HarnessAlphaClient {
       'method': 'GET',
       'headers': []
     };
-    const opened: Record<string, Object> | undefined = asRecord(await this.loopbackCall(openArgs));
-    let status: number = 0;
-    if (opened !== undefined) {
-      const rawStatus: Object | undefined = opened['status'];
-      if (typeof rawStatus === 'number') {
-        status = rawStatus as number;
-      }
-    }
-    if (status < 200 || status >= 300) {
-      await this.closeLoopback(id);
-      throw new RemoteGatewayError('LOOPBACK_HTTP', t('图片服务返回') + ' ' + status);
-    }
-    logInfo('loopback open ok status=' + status + ' path=' + path);
     // 每段 http.read 是独立补齐的 base64，直接字符串拼接会因 padding 错位；先逐段解码再整体重编码。
     const helper: util.Base64Helper = new util.Base64Helper();
     const parts: Uint8Array[] = [];
     let done: boolean = false;
     let rounds: number = 0;
+    // open 之前也要计时：Host 不响应时可能卡在第一步，界面不能一直停在「图片加载中」。
+    task.progress();
+    // open 尚未返回时 Host 可能还没登记句柄；取消要等 open 结束之后再清理。
+    let closing: boolean = false;
     try {
+      const opened: Record<string, Object> | undefined = asRecord(await this.loopbackCall(openArgs));
+      task.progress();
+      task.onCancel = () => {
+        closing = true;
+        this.closeLoopback(id);
+      };
+      const rawStatus: Object | undefined = opened === undefined ? undefined : opened['status'];
+      const status: number = typeof rawStatus === 'number' ? rawStatus as number : 0;
+      if (status < 200 || status >= 300) {
+        throw new RemoteGatewayError('LOOPBACK_HTTP', t('图片服务返回') + ' ' + status);
+      }
+      logInfo('loopback open ok status=' + status + ' path=' + path);
       while (!done) {
         rounds = rounds + 1;
         if (rounds > 40) {
@@ -971,6 +975,7 @@ export class HarnessAlphaClient {
         }
         const readArgs: Record<string, Object> = { 'op': 'http.read', 'id': id };
         const read: Record<string, Object> | undefined = asRecord(await this.loopbackCall(readArgs));
+        task.progress();
         if (read === undefined) {
           throw new RemoteGatewayError('LOOPBACK_READ', t('读取图片失败'));
         }
@@ -981,14 +986,22 @@ export class HarnessAlphaClient {
         done = read['done'] === true;
         logInfo('loopback read round=' + rounds + ' seg=' + segment.length + ' done=' + String(done));
       }
+    } catch (error) {
+      // 失败（含超时被取消）就别再让上层继续等计时器。
+      task.finish();
+      throw toGatewayError(error);
     } finally {
-      await this.closeLoopback(id);
+      task.onCancel = undefined;
+      if (!closing) {
+        await this.closeLoopback(id);
+      }
     }
     let total: number = 0;
     for (const part of parts) {
       total += part.length;
     }
     if (total === 0) {
+      task.finish();
       throw new RemoteGatewayError('LOOPBACK_EMPTY', t('图片为空'));
     }
     const all: Uint8Array = new Uint8Array(total);

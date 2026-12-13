@@ -1,10 +1,11 @@
 import { http } from '@kit.NetworkKit';
+import { url } from '@kit.ArkTS';
 import { bundleManager } from '@kit.AbilityKit';
 import { jsonStr, jsonNum, jsonBool, jsonArr, asArray, asRecord } from '../protocol/Types';
 import { AccountLoginResult, TokenPair, RemoteHostDevice, AuthorizedPeerDevice, DeviceIdentity } from '../model/Types';
 
 /** Fallback when the bundle info cannot be read; must match AppScope/app.json5. */
-const CLIENT_VERSION_FALLBACK: string = '0.17.405';
+const CLIENT_VERSION_FALLBACK: string = '0.17.406';
 
 let clientVersionValue: string = CLIENT_VERSION_FALLBACK;
 
@@ -71,6 +72,8 @@ export class HostGatewayRoute {
   origin: string = '';
   /** 服务端给的线路名：standard / pro；端点不存在或失败时为空。 */
   lane: string = '';
+  /** 共享网关注册表里的网关 id（仅 standard 线路可能带；用于排障与后续重查）。 */
+  gatewayId: string = '';
   endpointMissing: boolean = false;
   failed: boolean = false;
 }
@@ -184,21 +187,25 @@ export function normalizeServerUrl(input: string): string {
 }
 
 /**
- * 官方部署的同环境「专业线路」网关（对齐上游 0.6.9）。
+ * 网关地址是否可信（上游 2f33bcd9）。
  *
- * 分线路由只在官方部署上有：Server 在 `GET /api/v1/routing/hosts/{hostId}` 里
- * 用 `lane: 'pro'` + `apiBaseUrl` + `deviceWsUrl` 告诉我们该走哪个地址。
- * 自部署站点没有同环境网关，永远返回同一个站点，不能把凭据发往响应里给的任意地址
- * （protocol.md §8.1：官方部署只接受预设的同环境 Gateway）。
+ * Server 现在可以在 `GET /api/v1/routing/hosts/{hostId}` 里下发任意同环境网关
+ * （官方与自部署、自定义域名/端口都支持），所以不再写死 pro 域名，改为校验：
+ * - 必须是纯 origin（不带路径/查询），且端口合法；
+ * - 必须 https；http 只允许与当前 Server 完全相同的地址（本机自部署）。
+ * 其余一律 fail-closed，绝不把凭据发往响应里随便给的地址（protocol.md §8.1）。
  */
-export function proGateway(baseUrl: string): string {
-  if (baseUrl === 'https://dsh.r2049.cn') {
-    return 'https://pro.r2049.cn';
+export function isGatewayOrigin(server: string, candidate: string): boolean {
+  if (candidate === '') {
+    return false;
   }
-  if (baseUrl === 'https://test-dsh.r2049.cn') {
-    return 'https://test-pro.r2049.cn';
+  try {
+    const parsed: url.URL = url.URL.parseURL(candidate);
+    return parsed.origin === candidate && parsed.port !== '0' &&
+      (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && candidate === server));
+  } catch (error) {
+    return false;
   }
-  return baseUrl;
 }
 
 export function websocketUrl(baseUrl: string): string {
@@ -571,15 +578,25 @@ export class RemoteServerApi {
       throw new RemoteApiError('INVALID_MESSAGE', 'The server returned an invalid Host gateway response.', 0);
     }
     route.lane = jsonStr(root, 'lane', '');
-    if (route.lane === 'standard') {
+    const id: Object | undefined = root['gatewayId'];
+    const api: Object | undefined = root['apiBaseUrl'];
+    const ws: Object | undefined = root['deviceWsUrl'];
+    // 旧 Server 的极简回复：只给 lane=standard，没有网关身份也没有地址。
+    if (route.lane === 'standard' && id === undefined && ws === undefined
+      && (api === undefined || api === this.baseUrl)) {
       return route;
     }
-    const peer: string = proGateway(this.baseUrl);
-    if (route.lane !== 'pro' || jsonStr(root, 'apiBaseUrl', '') !== peer
-      || jsonStr(root, 'deviceWsUrl', '') !== websocketUrl(peer)) {
+    const apiText: string = typeof api === 'string' ? api as string : '';
+    const idText: string = typeof id === 'string' ? (id as string).trim() : '';
+    // 网关身份只能出现在 standard 线路上；pro 线路由服务端单独分配，不带 id。
+    const idValid: boolean = id === undefined || (route.lane === 'standard' && idText.length > 0);
+    if ((route.lane !== 'standard' && route.lane !== 'pro')
+      || !idValid || typeof api !== 'string'
+      || !isGatewayOrigin(this.baseUrl, apiText) || ws !== websocketUrl(apiText)) {
       throw new RemoteApiError('INVALID_MESSAGE', 'Unexpected Host gateway endpoint.', 0);
     }
-    route.origin = peer;
+    route.origin = apiText;
+    route.gatewayId = idText;
     return route;
   }
 

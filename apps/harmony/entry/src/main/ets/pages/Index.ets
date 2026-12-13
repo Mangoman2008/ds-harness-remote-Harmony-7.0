@@ -1,3 +1,5 @@
+import { ImageLoad } from '../util/ImageLoad';
+import { LocalFileLink, parseLocalFileLink } from '../util/LocalFileLink';
 import { KeyboardAvoidMode, UIContext, display, window, promptAction } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { KeyCode } from '@ohos.multimodalInput.keyCode';
@@ -253,6 +255,8 @@ struct Index {
   @State promptPanelOpen: boolean = false;
   /** 执行轨迹面板：把本次会话里的工具调用按顺序列成时间线。 */
   @State trajectoryOpen: boolean = false;
+  /** 新建会话时选择工作区（沿用当前会话或挑一个已有工作区）。 */
+  @State newSessionSheetOpen: boolean = false;
   /** 新建工作区面板。 */
   @State workspaceCreateOpen: boolean = false;
   /** 文本文件预览面板。 */
@@ -634,6 +638,8 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    // 页面要走了，在途的 loopback 图片读取没意义：取消并把句柄关掉，别让主机一直挂着。
+    this.images.cancelPending();
     if (this.petTalkTimer >= 0) {
       clearInterval(this.petTalkTimer);
       this.petTalkTimer = -1;
@@ -753,6 +759,10 @@ struct Index {
     }
     if (this.composerExpanded) {
       this.composerExpanded = false;
+      return true;
+    }
+    if (this.newSessionSheetOpen) {
+      this.newSessionSheetOpen = false;
       return true;
     }
     if (this.workspaceCreateOpen) {
@@ -1008,6 +1018,10 @@ struct Index {
       } else {
         this.stopThinkingRain();
       }
+    }
+    // 切会话/退出聊天时，上一段聊天里还在拉的图不该继续占用 loopback。
+    if (this.phase !== PHASE_CHAT || this.currentSessionId !== this.runtime.currentSessionId) {
+      this.images.cancelPending();
     }
     this.currentSessionId = this.runtime.currentSessionId;
     this.currentSessionTitle = this.runtime.currentSessionTitle;
@@ -2765,6 +2779,20 @@ struct Index {
     this.settleDrawer(false);
   }
 
+  /** 打开「新建会话」选工作区弹层；先刷新列表，主机不支持时只影响可选项。 */
+  private openNewSessionSheet(): void {
+    this.runtime.loadWorkspaces().catch(() => undefined);
+    this.newSessionSheetOpen = true;
+  }
+
+  /** 选定工作区后真正建会话；空串表示沿用当前会话的目录。 */
+  private startNewSession(workspaceId: string): void {
+    this.runtime.setSelectedWorkspace(workspaceId);
+    this.newSessionSheetOpen = false;
+    this.closeDrawer();
+    this.runtime.createNewSession();
+  }
+
   /**
    * 顶部安全区：手机/平板有系统状态栏，直接用系统给的高度；
    * 只有 2in1 全屏这种读不到状态栏（=0）的情况才兜底，避免标题被窗口标题栏压住。
@@ -3868,6 +3896,9 @@ struct Index {
       }
       if (this.trajectoryOpen) {
         this.TrajectoryOverlay()
+      }
+      if (this.newSessionSheetOpen) {
+        this.NewSessionWorkspaceOverlay()
       }
       if (this.workspaceCreateOpen) {
         this.WorkspaceCreateOverlay()
@@ -6729,7 +6760,7 @@ struct Index {
         this.TopIcon($r('app.media.ic_plus'), () => {
           this.showSessions = false;
           this.drawerOpen = 0;
-          this.runtime.createNewSession();
+          this.openNewSessionSheet();
         })
         if (!this.isLandscape) {
           this.TopIcon($r('app.media.ic_menu'), () => {
@@ -8257,8 +8288,7 @@ struct Index {
           .borderRadius(15)
           .border({ width: 1, color: 'rgba(34,211,238,0.30)' })
           .onClick(() => {
-            this.closeDrawer();
-            this.runtime.createNewSession();
+            this.openNewSessionSheet();
           })
       }
       .width('100%')
@@ -10432,6 +10462,14 @@ struct Index {
       });
       return;
     }
+    // 本地文件链接（file://、盘符、/ 绝对路径、带扩展名的相对工作区路径）先解析：
+    // 去掉 :行号 / #L 行号后缀，相对路径按当前会话 cwd 补齐，再走 App 内已有预览。
+    const local: LocalFileLink | undefined = parseLocalFileLink(target);
+    if (local !== undefined) {
+      this.routeFilePreview(this.runtime.resolveLocalFilePath(local.path), 0);
+      return;
+    }
+    // 解析不出来的（比如无扩展名的相对路径）沿用旧行为，直接把原文当路径。
     const path: string = target.startsWith('file://') ? target.substring(7) : target;
     this.routeFilePreview(path, 0);
   }
@@ -10810,39 +10848,36 @@ struct Index {
     if (this.images.errorOf(src).length > 0) {
       return;
     }
-    this.images.markPending(src);
-    // 主机没声明 loopback 能力 / 端口不在白名单时 RPC 会立刻报错；但主机无响应时不能一直停在“加载中”。
-    let settled: boolean = false;
-    const timer: number = setTimeout(() => {
-      if (settled) {
-        return;
-      }
-      settled = true;
+    // 按「每段 RPC 回来就重新计时」而不是一刀切总时长：弱网下分片传输慢是正常的，
+    // 真正该判超时的是主机某一步彻底没响应（60 秒）。超时即取消底层 loopback 读取。
+    const task: ImageLoad = new ImageLoad(() => {
       this.images.fail(src, this.tr('加载超时（Host 无响应）'));
       this.imageVersion = this.imageVersion + 1;
-    }, 15000);
+    });
+    this.images.markPending(src, task);
     const load: Promise<string> = host !== undefined
-      ? this.runtime.readHostImage(host.port, host.path)
+      ? this.runtime.readHostImage(host.port, host.path, task)
       : this.runtime.readImageBase64(src);
     load.then((base64: string) => {
+      // 这一步可能已经超时/被取消，progress() 会抛 LOOPBACK_CANCELLED 交给 catch 收尾。
+      task.progress();
       if (base64.length === 0) {
         throw new Error('empty');
       }
       return decodeBase64Image(base64);
     }).then((pixel: PixelMap) => {
-      clearTimeout(timer);
-      if (settled) {
+      if (task.settled) {
         return;
       }
-      settled = true;
+      task.finish();
       this.images.put(src, pixel);
       this.imageVersion = this.imageVersion + 1;
     }).catch((error: Error) => {
-      clearTimeout(timer);
-      if (settled) {
+      if (task.settled) {
+        // 超时/页面离开已经处理过失败状态，这里只吞掉后续异常。
         return;
       }
-      settled = true;
+      task.finish();
       logWarn('md image failed: ' + src + ' — ' + errorMessage(error));
       this.images.fail(src, errorMessage(error));
       this.imageVersion = this.imageVersion + 1;
@@ -15500,6 +15535,138 @@ struct Index {
     .height('100%')
   }
 
+  /** 新建会话前选工作区：默认沿用当前会话，也可以从主机工作区列表里挑。 */
+  @Builder
+  NewSessionWorkspaceOverlay() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.dialogScrim())
+        .onClick(() => {
+          this.newSessionSheetOpen = false;
+        })
+      Column({ space: 12 }) {
+        Row() {
+          Text(this.tr('新建会话'))
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.pal().text)
+          Blank()
+          Text('✕')
+            .fontSize(15)
+            .fontColor(this.pal().text3)
+            .width(30)
+            .height(30)
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.newSessionSheetOpen = false;
+            })
+        }
+        .width('100%')
+
+        Text(this.tr('选择工作区（会话创建后不能修改）'))
+          .fontSize(this.fs(11))
+          .fontColor(this.pal().text3)
+          .width('100%')
+
+        // 兜底选项永远在：主机不支持工作区列表时也能照常新建会话。
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(this.tr('当前工作区'))
+              .fontSize(this.fs(14))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal().text)
+            Text(this.tr('沿用上一个会话的目录'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Text('›')
+            .fontSize(this.fs(16))
+            .fontColor(this.pal().text3)
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .backgroundColor(this.pal().inputBg)
+        .borderRadius(12)
+        .onClick(() => {
+          this.startNewSession('');
+        })
+
+        if (this.workspaces.length > 0) {
+          Scroll() {
+            Column({ space: 6 }) {
+              ForEach(this.workspaces, (ws: HarnessWorkspace) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(ws.title.length > 0 ? ws.title : ws.path)
+                      .fontSize(this.fs(14))
+                      .fontColor(this.pal().text)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                    Text(ws.path)
+                      .fontSize(this.fs(11))
+                      .fontColor(this.pal().text3)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                  if (ws.workspaceId === this.selectedWorkspaceId) {
+                    Text('✓')
+                      .fontSize(this.fs(14))
+                      .fontColor('#22D3EE')
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                .backgroundColor(this.pal().inputBg)
+                .borderRadius(12)
+                .border({ width: 1, color: ws.workspaceId === this.selectedWorkspaceId
+                  ? 'rgba(34,211,238,0.45)' : this.pal().border })
+                .onClick(() => {
+                  this.startNewSession(ws.workspaceId);
+                })
+              }, (ws: HarnessWorkspace) => `${ws.workspaceId}#${this.languageMode}`)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 300 })
+          .scrollBar(BarState.Off)
+        } else {
+          Text(this.tr('主机还没配置工作区，将沿用当前工作区'))
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 420 })
+      .padding({ left: 16, right: 16, top: 14, bottom: 18 })
+      .backgroundColor(this.overlayGlass())
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        blurOptions: { grayscale: [0, 12] }
+      })
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .border({ width: { top: 0.5 }, color: this.pal().borderStrong })
+      .transition(TransitionEffect.translate({ y: 320 })
+        .combine(TransitionEffect.opacity(0))
+        .animation({ duration: 220, curve: Curve.Friction }))
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   @Builder
   WorkspaceCreateOverlay() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -16568,7 +16735,8 @@ function questionOutcomeLabel(outcome: string): string {
 class MarkdownImageCache {
   private pixels: Map<string, PixelMap> = new Map<string, PixelMap>();
   private failures: Map<string, string> = new Map<string, string>();
-  private pending: Map<string, boolean> = new Map<string, boolean>();
+  /** 在途任务持有 ImageLoad：页面离开时可逐个取消，超时也会主动关掉 loopback 句柄。 */
+  private pending: Map<string, ImageLoad> = new Map<string, ImageLoad>();
 
   has(key: string): boolean {
     return this.pixels.has(key);
@@ -16592,8 +16760,16 @@ class MarkdownImageCache {
     return this.pending.has(key);
   }
 
-  markPending(key: string): void {
-    this.pending.set(key, true);
+  markPending(key: string, task: ImageLoad): void {
+    this.pending.set(key, task);
+  }
+
+  /** 页面离开/切会话：取消所有在途读取（取消后它们不会再回写失败状态）。 */
+  cancelPending(): void {
+    this.pending.forEach((task: ImageLoad) => {
+      task.cancel();
+    });
+    this.pending.clear();
   }
 
   put(key: string, pixel: PixelMap): void {

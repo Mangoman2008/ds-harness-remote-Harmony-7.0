@@ -1,10 +1,11 @@
-import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
+import { ImageLoad } from '../util/ImageLoad';
+import { common, wantAgent } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { SecureStore, StoredServerConfig, SavedProfile } from './SecureStore';
-import { RemoteServerApi, RemoteApiError, AccountMembership, normalizeServerUrl, proGateway, websocketUrl, QrLoginSession,
+import { RemoteServerApi, RemoteApiError, AccountMembership, normalizeServerUrl, isGatewayOrigin, websocketUrl, QrLoginSession,
   QrLoginPoll, OAuthProvider, HostPresence, HostGatewayRoute, initClientVersion, clientVersion } from '../net/ServerApi';
 import { CloseVerdict, RelayConnectionInfo, RelayTransport, RelayTransportOptions } from '../net/RelayTransport';
 import { SecureTransport } from '../net/SecureTransport';
@@ -36,7 +37,7 @@ import { DeviceIdentity, TokenPair, RemoteHostDevice, AuthorizedPeerDevice, Acco
 import { asArray, asBool, asNum, asRecord, asStr, jsonStr, jsonNum } from '../protocol/Types';
 import { randomId } from '../crypto/Bytes';
 import { logInfo, logWarn, logError } from '../util/Log';
-import { setEnglish, resolveEnglish, systemEnglish } from './I18n';
+import { setEnglish, resolveEnglish, systemEnglish, t } from './I18n';
 import { RtcBridge } from './RtcBridge';
 import { ConnectAttemptGuard } from './ConnectAttemptGuard';
 import { NetworkMonitor, networkTypeLabel } from './NetworkMonitor';
@@ -213,6 +214,20 @@ function pluginAtLeast(version: string, major: number, minor: number, patch: num
   return true;
 }
 
+// 审批、提问使用互不重叠的正整数区间，避开固定的完成通知 ID（101）。
+const NOTICE_RANGE: number = 1000000000;
+const APPROVAL_NOTICE_BASE: number = 102000;
+const QUESTION_NOTICE_BASE: number = APPROVAL_NOTICE_BASE + NOTICE_RANGE;
+
+/** 按业务键把通知 id 散列进指定区间：并发审批/提问各用各的 id，不会互相覆盖。 */
+function noticeIdFor(base: number, key: string): number {
+  let hash: number = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 131 + key.charCodeAt(i)) % NOTICE_RANGE;
+  }
+  return base + hash;
+}
+
 function commandReplyText(result: Record<string, Object> | undefined): string {
   if (result === undefined) {
     return '';
@@ -228,6 +243,13 @@ export class AppRuntime {
   private store: SecureStore = new SecureStore();
   /** 应用沙箱目录（导出诊断文件用）。 */
   private filesDir: string = '';
+  /** 通知点击回拉用的自身 ability 身份（从 UIAbilityContext 读取，别硬编码包名）。 */
+  private notifyBundleName: string = '';
+  private notifyAbilityName: string = '';
+  /** 同一条通知的发布/撤销串行化：撤销必须排在在途 publish 之后，否则清掉的通知会又冒出来。 */
+  private noticeOperations: Map<number, Promise<void>> = new Map<number, Promise<void>>();
+  /** 已发过提醒的交互 key -> 通知 id；撤销时按这一条的具体 id 撤。 */
+  private attentionNoticeIds: Map<string, number> = new Map<string, number>();
   private config: StoredServerConfig | undefined = undefined;
   private identity: DeviceIdentity | undefined = undefined;
   private credentials: TokenPair | undefined = undefined;
@@ -882,6 +904,14 @@ export class AppRuntime {
       this.filesDir = context.filesDir;
     } catch (error) {
       this.filesDir = '';
+    }
+    try {
+      const abilityContext: common.UIAbilityContext = context as common.UIAbilityContext;
+      this.notifyBundleName = abilityContext.abilityInfo.bundleName;
+      this.notifyAbilityName = abilityContext.abilityInfo.name;
+    } catch (error) {
+      this.notifyBundleName = '';
+      this.notifyAbilityName = '';
     }
     LinkLog.init(context);
     this.startNetworkMonitor();
@@ -2652,7 +2682,7 @@ export class AppRuntime {
         this.gatewayFallbackDeviceId = '';
       }
       cachedGateway = this.store.loadHostGateway(routeKey);
-      usedCachedGateway = cachedGateway === config.baseUrl || cachedGateway === proGateway(config.baseUrl);
+      usedCachedGateway = isGatewayOrigin(config.baseUrl, cachedGateway);
       if (fallbackToStandard) {
         gatewayOrigin = config.baseUrl;
         usedCachedGateway = false;
@@ -2934,7 +2964,7 @@ export class AppRuntime {
       if (this.pendingInteractionsHost !== host.deviceId) {
         this.pendingInteractions.clear();
         this.notifiedInteractions.clear();
-        this.cancelAttentionNotice();
+        this.cancelAttentionNotices();
         this.pendingInteractionsHost = host.deviceId;
       }
       this.connectedHostHarness = host.harnessVersion;
@@ -3008,6 +3038,26 @@ export class AppRuntime {
     } catch (error) {
       if (!this.isCurrentConnectAttempt(attempt)) {
         discardStaleAttempt();
+        return;
+      }
+      // 授权失败 / 连接被顶掉 / 未知关闭码：自动重连只会让用户以为在恢复（上游 355fa920）。
+      const closeVerdict: CloseVerdict | undefined = routeRelay !== undefined ? routeRelay.closeVerdict : undefined;
+      if (closeVerdict !== undefined && closeVerdict.stopAutoReconnect) {
+        LinkLog.write('conn', '连接终止（不自动重连）：' + closeVerdict.message);
+        this.errorMsg = closeVerdict.message;
+        this.reconnectAttempt = 0;
+        this.reconnectExhausted = false;
+        this.autoRecovering = false;
+        this.reconnecting = false;
+        this.reconnectStatus = '';
+        this.setRetry('重新连接', () => {
+          this.connectDevice(deviceId);
+        });
+        this.teardownConnection(false, attempt);
+        if (this.phase !== PHASE_DEVICES) {
+          this.phase = PHASE_DEVICES;
+        }
+        this.notify();
         return;
       }
       const rediscover: boolean = routeRelay !== undefined && routeRelay.closeVerdict !== undefined
@@ -3487,6 +3537,34 @@ export class AppRuntime {
     return '';
   }
 
+  /**
+   * 把聊天里的本地文件链接补成主机上的绝对路径。
+   * 相对路径按当前会话 cwd 解析；拿不到 cwd 时原样返回（不瞎猜），由上层沿用旧行为。
+   */
+  resolveLocalFilePath(raw: string): string {
+    let path: string = raw.trim();
+    if (path.startsWith('file://')) {
+      path = path.substring('file://'.length);
+    }
+    if (path.length === 0) {
+      return path;
+    }
+    // 已经是绝对路径（含 Windows 盘符）就别再拼 cwd。
+    if (path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) {
+      return path;
+    }
+    const cwd: string = this.currentSessionCwd();
+    if (cwd.length === 0) {
+      return path;
+    }
+    if (cwd.endsWith('/') || cwd.endsWith('\\')) {
+      return cwd + path;
+    }
+    // Windows 主机给的是反斜杠 cwd，跟着它的分隔符走，别拼出 `C:\a/b`。
+    const separator: string = cwd.indexOf('\\') >= 0 && cwd.indexOf('/') < 0 ? '\\' : '/';
+    return cwd + separator + path;
+  }
+
   async readImageBase64(path: string): Promise<string> {
     try {
       return await this.readHostImageBase64(path);
@@ -3500,18 +3578,22 @@ export class AppRuntime {
    * 用于把图片发布在 Host `127.0.0.1:<port>` 上的插件；端口不在 Host 的
    * `loopback.ports` 白名单里时，Host 会拒绝，这里原样抛出由界面显示失败原因。
    */
-  async readHostImage(port: number, path: string): Promise<string> {
+  async readHostImage(port: number, path: string, task: ImageLoad): Promise<string> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined) {
       throw new Error('尚未连接主机');
     }
     try {
-      const base64: string = await harness.loopbackHttpGet(port, path);
+      const base64: string = await harness.loopbackHttpGet(port, path, task);
       LinkLog.write('img', 'loopback 读到 ' + port + path);
       return base64;
     } catch (error) {
       // 只留一行原因：给界面显示，也方便在日志里对上「为什么这张图没出来」。
       LinkLog.write('img', 'loopback 失败 ' + port + path + ' :: ' + errorMessage(error));
+      // 单次 RPC 超时是最常见的一种「图一直转圈」，换成用户看得懂的话。
+      if (error instanceof RemoteGatewayError && error.code === 'RPC_TIMEOUT') {
+        throw new Error(t('加载超时（Host 无响应）'));
+      }
       throw asError(error);
     }
   }
@@ -3614,11 +3696,15 @@ export class AppRuntime {
    * 需要用户动手的交互（审批 / 提问）在后台到达时提醒一次。
    * 这类卡片只在会话里可见，App 切到后台就完全静默 —— 用户回来只看到「没有反应」。
    * key 用于去重：重连补发会重放同一条审批，重复弹通知只会打扰人。
+   * base 决定落在哪个区间：审批和提问各占一段，并发交互不会共用一个固定 id。
    */
-  private publishAttentionNotice(title: string, text: string, key: string, sessionId: string = ''): void {
+  private publishAttentionNotice(title: string, text: string, key: string, base: number,
+    sessionId: string = ''): void {
     if (!this.notificationsEnabled || !this.appBackground) {
       return;
     }
+    // 没有 key 的调用（理论上不会有）也要给个不同 id，别都挤到区间起点。
+    const noticeKey: string = key.length > 0 ? key : String(Date.now());
     if (key.length > 0) {
       if (this.notifiedInteractions.has(key)) {
         LinkLog.write('notify', '同一条交互已在后台提醒过，跳过 ' + key.slice(0, 8));
@@ -3626,12 +3712,35 @@ export class AppRuntime {
       }
       this.notifiedInteractions.add(key);
     }
+    const id: number = noticeIdFor(base, noticeKey);
+    if (key.length > 0) {
+      this.attentionNoticeIds.set(key, id);
+    }
+    this.queueNotice(id, () => this.sendAttentionNotice(title, text, id, sessionId));
+  }
+
+  // 同一条通知的撤销必须等在途 WantAgent 和 publish 完成，否则清掉的通知会又冒出来。
+  private queueNotice(id: number, operation: () => Promise<void>): void {
+    const previous: Promise<void> = this.noticeOperations.get(id) ?? Promise.resolve();
+    const pending: Promise<void> = previous.then(operation).catch(() => {
+      logWarn('notification operation failed');
+    });
+    this.noticeOperations.set(id, pending);
+    pending.then(() => {
+      if (this.noticeOperations.get(id) === pending) {
+        this.noticeOperations.delete(id);
+      }
+    });
+  }
+
+  private async sendAttentionNotice(title: string, text: string, id: number,
+    sessionId: string): Promise<void> {
     // 默认渠道是「静默」级别：只进通知栏、不响不震。审批/提问要人立刻处理，
     // 注册成社交通信渠道（LEVEL_HIGH：状态栏图标 + 横幅 + 声音）。
     // 与 KeepAlive 的 LIVE_VIEW 槽位不冲突：两者的 notificationId 不同。
     notificationManager.addSlot(notificationManager.SlotType.SOCIAL_COMMUNICATION).catch(() => undefined);
     const request: notificationManager.NotificationRequest = {
-      id: 102,
+      id: id,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
@@ -3641,47 +3750,77 @@ export class AppRuntime {
         }
       }
     };
-    // 点通知能直接回到 App；拿不到 wantAgent 就退化成不可点，通知本身照发。
-    wantAgent.getWantAgent({
-      wants: [{
-        bundleName: 'cn.r2049.dshremote',
-        abilityName: 'EntryAbility',
-        // 带上会话 id：点通知直接落到那条审批所在的会话，而不是回到上次停留的地方。
-        parameters: { 'sessionId': sessionId }
-      }],
-      actionType: wantAgent.OperationType.START_ABILITY,
-      requestCode: 102,
-      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-    }).then((agent: WantAgent) => {
-      request.wantAgent = agent;
-      notificationManager.publish(request).then(() => {
-        this.notificationLastError = '';
-        LinkLog.write('notify', '后台提醒已发出 ' + title + ' ' + key.slice(0, 8));
-      }).catch((error: BusinessError) => {
-        // 错误码要留下来：PC 上实测过 publish 直接失败，没有码就只能猜是权限还是配置。
-        this.notificationLastError = 'code=' + error.code;
-        logWarn('publish attention notification failed code=' + error.code);
-        LinkLog.write('notify', '后台提醒发送失败 code=' + error.code);
-      });
-    }).catch(() => {
-      logWarn('attention notification wantAgent unavailable');
-      notificationManager.publish(request).catch((error: Error) => {
-        logWarn('publish attention notification failed');
-      });
+    // 点通知能直接回到 App；拿不到 ability 身份就不绑 WantAgent（退化成不可点，通知照发）。
+    const bundleName: string = this.notifyBundleName;
+    const abilityName: string = this.notifyAbilityName;
+    if (bundleName.length > 0 && abilityName.length > 0) {
+      const info: wantAgent.WantAgentInfo = {
+        wants: [{
+          bundleName: bundleName,
+          abilityName: abilityName,
+          // 带上会话 id：点通知直接落到那条审批所在的会话，而不是回到上次停留的地方。
+          parameters: { 'sessionId': sessionId }
+        }],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: id,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      try {
+        request.wantAgent = await wantAgent.getWantAgent(info);
+      } catch (error) {
+        logWarn('attention notification wantAgent unavailable');
+      }
+    }
+    // 排队期间用户可能已经回到前台或关掉开关，这时不该再发。
+    if (!this.notificationsEnabled || !this.appBackground) {
+      return;
+    }
+    try {
+      await notificationManager.publish(request);
+      this.notificationLastError = '';
+      LinkLog.write('notify', '后台提醒已发出 #' + id + ' ' + title);
+    } catch (error) {
+      // 错误码要留下来：PC 上实测过 publish 直接失败，没有码就只能猜是权限还是配置。
+      const failure: BusinessError = error as BusinessError;
+      this.notificationLastError = 'code=' + failure.code;
+      logWarn('publish attention notification failed code=' + failure.code);
+      LinkLog.write('notify', '后台提醒发送失败 #' + id + ' code=' + failure.code);
+    }
+  }
+
+  /** 撤销一条通知（按具体 id，不再共用固定 102）。 */
+  private cancelNotice(id: number): void {
+    this.queueNotice(id, async () => {
+      try {
+        await notificationManager.cancel(id);
+        LinkLog.write('notify', '已撤销后台提醒 #' + id);
+      } catch (error) {
+        const failure: BusinessError = error as BusinessError;
+        // 1600007 = 通知不存在：没发过通知时回前台会走到这里，属于正常情况，不该刷警告。
+        if (failure.code === 1600007) {
+          return;
+        }
+        logWarn('cancel attention notification failed code=' + failure.code);
+      }
     });
   }
 
-  /** 交互已在 App 内处理掉（或已失效）时撤掉那条提醒，别让通知栏留下过期的「需要确认」。 */
-  private cancelAttentionNotice(): void {
-    notificationManager.cancel(102).then(() => {
-      LinkLog.write('notify', '已撤销后台提醒');
-    }).catch((error: BusinessError) => {
-      // 1600007 = 通知不存在：没发过通知时回前台会走到这里，属于正常情况，不该刷警告。
-      if (error.code === 1600007) {
-        return;
-      }
-      logWarn('cancel attention notification failed code=' + error.code);
+  /** 撤销某条交互对应的提醒（只撤这一条，别的并发交互不受影响）。 */
+  private cancelAttentionNoticeFor(key: string): void {
+    const id: number | undefined = this.attentionNoticeIds.get(key);
+    if (id === undefined) {
+      return;
+    }
+    this.attentionNoticeIds.delete(key);
+    this.cancelNotice(id);
+  }
+
+  /** 撤销当前所有已发的交互提醒（回前台 / 换主机 / 断线）。 */
+  private cancelAttentionNotices(): void {
+    this.attentionNoticeIds.forEach((id: number) => {
+      this.cancelNotice(id);
     });
+    this.attentionNoticeIds.clear();
   }
 
   /** 发一条完成通知；App 在前台或开关关闭时什么也不做。 */
@@ -6831,6 +6970,9 @@ export class AppRuntime {
       + ' transport=' + (this.transportLabel.length > 0 ? this.transportLabel : '—')
       + ' attempt=' + this.reconnectAttempt);
     this.teardownConnection();
+    // teardown 会把 connectCancelled 置 true（作用是让在途尝试失效）。但这里紧接着就要重连，
+    // 不清掉的话 scheduleReconnect 的守卫会直接 return —— 界面永远停在「正在重连（第 1 次）」。
+    this.connectCancelled = false;
     const target: string = this.lastDeviceId;
     if (verdict !== undefined && verdict.reason === 'link-silent') {
       NetTrace.linkDeath();
@@ -7230,8 +7372,8 @@ export class AppRuntime {
   /** 回前台：补一次网络状态查询，并**无条件**对已有连接做一次探针体检。 */
   onAppForeground(): void {
     this.appBackground = false;
-    // 人已经回来了，通知栏那条提醒就没用了；卡片本身还在会话里。
-    this.cancelAttentionNotice();
+    // 人已经回来了，通知栏那些提醒就没用了；卡片本身还在会话里。
+    this.cancelAttentionNotices();
     LinkLog.write('life', '回前台（phase=' + this.phase + ' reconnecting=' + this.reconnecting
       + ' transport=' + (this.transportLabel.length > 0 ? this.transportLabel : '—') + '）');
     const monitor: NetworkMonitor | undefined = this.netMonitor;
@@ -8190,10 +8332,10 @@ export class AppRuntime {
       return;
     }
     this.pendingInteractions.delete(key);
-    // 答完/失效就别再提醒；一批都处理干净了，通知栏里那条也该消失。
+    // 答完/失效就别再提醒：按这条交互自己的通知 id 撤销，别把并发的其它提醒一起撤掉。
     this.notifiedInteractions.delete(key);
+    this.cancelAttentionNoticeFor(key);
     if (this.pendingInteractions.size === 0) {
-      this.cancelAttentionNotice();
       KeepAlive.clearCapsulePulse();
     } else {
       KeepAlive.pulseCapsule([
@@ -8401,6 +8543,8 @@ export class AppRuntime {
     for (const key of stale) {
       this.pendingInteractions.delete(key);
       this.notifiedInteractions.delete(key);
+      // 过期的交互如果在后台提醒过，也把那条具体通知撤掉。
+      this.cancelAttentionNoticeFor(key);
     }
     if (frames.length === 0) {
       return;
@@ -8446,12 +8590,15 @@ export class AppRuntime {
       logInfo('approval/requested id=' + jsonStr(payload, 'approvalId', '')
         + ' 当前会话=' + (matches ? '是' : '否（先暂存）'));
       this.rememberInteraction(jsonStr(payload, 'approvalId', ''), frame);
+      const approvalKey: string = jsonStr(payload, 'approvalId', '').length > 0
+        ? jsonStr(payload, 'approvalId', '') : frame.rpcId;
       this.publishAttentionNotice('需要确认',
         (jsonStr(payload, 'toolName', '工具') + ' 请求更高权限').slice(0, 60),
-        jsonStr(payload, 'approvalId', ''), sessionId);
+        approvalKey, APPROVAL_NOTICE_BASE, sessionId);
       if (matches) {
-        const approvalKey: string = jsonStr(payload, 'approvalId', '');
-        const hintValue: string | undefined = this.replayHints.get(approvalKey);
+        // 补发提示按 approvalId 索引；通知 id 的 key 在拿不到 approvalId 时退回 rpcId。
+        const approvalHintKey: string = jsonStr(payload, 'approvalId', '');
+        const hintValue: string | undefined = this.replayHints.get(approvalHintKey);
         const hint: string = hintValue !== undefined ? hintValue : '';
         this.messages = addApproval(this.messages, payload, frame.rpcId, hint);
         this.notify();
@@ -8467,7 +8614,8 @@ export class AppRuntime {
     if (type === 'question/requested') {
       const sessionId: string = jsonStr(payload, 'sessionId', '');
       this.rememberInteraction(frame.rpcId, frame);
-      this.publishAttentionNotice('需要回答', '主机在等你的选择', frame.rpcId, sessionId);
+      this.publishAttentionNotice('需要回答', '主机在等你的选择', frame.rpcId,
+        QUESTION_NOTICE_BASE, sessionId);
       if (sessionId.length === 0 || sessionId === this.currentSessionId) {
         const questionHintValue: string | undefined = this.replayHints.get(frame.rpcId);
         const questionHint: string = questionHintValue !== undefined ? questionHintValue : '';

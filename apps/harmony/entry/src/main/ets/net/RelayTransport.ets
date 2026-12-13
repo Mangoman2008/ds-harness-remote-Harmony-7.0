@@ -55,70 +55,11 @@ export class RelayTransportOptions {
 }
 
 /**
- * 服务器只给一个 relayEndpoint。同一集群里还有 gz-turn / turn 等候选节点。
- *
- * 注意（2026-11-05 实测）：`connect.accepted.relayTicket` 是**绑节点**的，
- * 拿同一张票去 gz-turn / turn.r2049.cn 一律回 `4008 invalid relay ticket claims`。
- * 所以候选列表只用于日志与排障，真正 attach 只打服务端指定的那一台；
- * 那台满了就重新要票再试同一台，别把仅有的两次重试烧在必然被拒的节点上。
- */
-export function buildRelayCandidates(endpoint: string): string[] {
-  const out: string[] = [];
-  // 上次连通的节点优先：服务端按区域分配，但它不知道哪台刚满过
-  const preferred: string = hostOfRelay(preferredRelayHost(endpoint));
-  if (preferred.length > 0 && preferred !== hostOfRelay(endpoint)) {
-    out.push(withHost(endpoint, preferred));
-  }
-  out.push(endpoint);
-  const match: RegExpMatchArray | null = endpoint.match(/^(wss?:\/\/)([^/]+)(.*)$/);
-  if (match === null) {
-    return out;
-  }
-  const scheme: string = match[1];
-  const tail: string = match[3];
-  const host: string = match[2];
-  const suffixes: string[] = ['r2049.cn'];
-  const dot: number = host.indexOf('.');
-  if (dot > 0) {
-    const suffix: string = host.substring(dot + 1);
-    suffixes[0] = suffix;
-  }
-  const alternatives: string[] = ['gz-turn', 'turn', 'sh-turn'];
-  for (const prefix of alternatives) {
-    const candidate: string = scheme + prefix + '.' + suffixes[0] + tail;
-    if (candidate !== endpoint && !out.includes(candidate)) {
-      out.push(candidate);
-    }
-  }
-  return out;
-}
-
-/** 最近一次 attach 成功的中继 endpoint（同一次 App 运行内记忆）。 */
-let lastGoodRelayEndpoint: string = '';
-
-/**
  * 直连（WebRTC）失败冷却：主机侧不支持直连时，每次连接都白等十几秒，
  * 连续失败两次就冷却 10 分钟再试——正常场景根本觉察不到，避免"每次连接都卡一下"。
  */
 let lanCooldownUntil: number = 0;
 let lanFailureStreak: number = 0;
-
-function preferredRelayHost(endpoint: string): string {
-  return lastGoodRelayEndpoint;
-}
-
-function hostOfRelay(endpoint: string): string {
-  const match: RegExpMatchArray | null = endpoint.match(/^wss?:\/\/([^/]+)/);
-  return match === null ? '' : match[1];
-}
-
-function withHost(endpoint: string, host: string): string {
-  const match: RegExpMatchArray | null = endpoint.match(/^(wss?:\/\/)([^/]+)(.*)$/);
-  if (match === null) {
-    return endpoint;
-  }
-  return match[1] + host + match[3];
-}
 
 /** attach 失败的具体原因（带「是否值得重试」），供上层决定要不要换票重来。 */
 export class RelayAttachError extends Error {
@@ -146,7 +87,7 @@ export class AttachVerdict {
  */
 export function describeAttachFailure(code: number, reason: string): AttachVerdict {
   const verdict: AttachVerdict = new AttachVerdict();
-  const text: string = reason.toLowerCase();
+  const text: string = reason.trim();
   if (code === 4008) {
     if (text.indexOf('capacity') >= 0) {
       verdict.message = '中继节点已满（4008 ' + reason + '），稍后重试；持续这样需要服务端给中继扩容';
@@ -182,10 +123,7 @@ export class CloseVerdict {
   code: number = 0;
   reason: string = '';
   message: string = '';
-  /**
-   * false = 自动重连没有意义（授权失败 / 连接被顶掉 / 未知原因）。
-   * protocol.md §22：只有 4001 + CONNECTION_FAILED 这一精确组合可重试。
-   */
+  /** false = 自动重连没有意义（授权失败 / 连接被顶掉 / 未知原因）。 */
   stopAutoReconnect: boolean = false;
 }
 
@@ -200,12 +138,22 @@ export function describeControlClose(code: number, reason: string): CloseVerdict
   const verdict: CloseVerdict = new CloseVerdict();
   verdict.code = code;
   verdict.reason = reason;
-  const text: string = reason.toLowerCase();
+  const text: string = reason.trim();
   // 1013 是「服务端要求重新选路」的专用信号（protocol.md：`1013` / `rediscover gateway`）。
   // 必须精确匹配码 + reason：1013 也可能用于「服务器忙」之类的瞬时状态，那不需要重查网关。
   if (code === 1013 && reason === 'rediscover gateway') {
     verdict.rediscoverGateway = true;
     verdict.message = '服务器要求重新选择网关';
+    return verdict;
+  }
+  // 服务器重启：三个码都可能带这个原因，属于「等一会儿就好」，必须自动重连。
+  if ((code === 4001 || code === 4009 || code === 1013) && text === 'server shutdown') {
+    verdict.message = '服务器正在重启，稍后自动重连';
+    return verdict;
+  }
+  // 心跳超时只有这两个精确组合可重试；其余一律按授权/业务失败处理（上游 355fa920）。
+  if ((code === 4001 && text === 'CONNECTION_FAILED') || (code === 4009 && text === 'heartbeat timeout')) {
+    verdict.message = '心跳超时，正在重新连接';
     return verdict;
   }
   if (code === 4003) {
@@ -214,10 +162,6 @@ export function describeControlClose(code: number, reason: string): CloseVerdict
     return verdict;
   }
   if (code === 4001) {
-    if (text.length === 0 || text.indexOf('connection_failed') >= 0) {
-      verdict.message = '心跳超时，正在重新连接';
-      return verdict;
-    }
     verdict.message = '服务器拒绝了本次连接（4001 ' + reason + '），请重新登录后再试';
     verdict.stopAutoReconnect = true;
     return verdict;
@@ -236,14 +180,6 @@ export function describeControlClose(code: number, reason: string): CloseVerdict
   if (code === 4002) {
     verdict.message = '登录凭据已失效（4002）：请在设置的「远程」里退出授权后重新登录';
     verdict.stopAutoReconnect = true;
-    return verdict;
-  }
-  // 4009 = 服务器主动下线（server shutdown）：典型场景是运维重启 relay，
-  // 属于「等一会儿就好」的瞬时状态，必须自动重连，不能交回用户手动点。
-  // 实测：停服 12 秒后，此前被判成「不重连」，客户端一直停在设备列表，
-  // 直到 App 回前台才恢复（23 秒）。
-  if (code === 4009) {
-    verdict.message = '服务器正在重启（4009 server shutdown），稍后自动重连';
     return verdict;
   }
   if (code === 1006) {
@@ -290,8 +226,6 @@ export class RelayTransport {
   private connectionId: string | undefined = undefined;
   /** 已经用掉几次 attach 机会（每次都会重新要 ticket）。 */
   private attachAttempt: number = 0;
-  /** 服务器给的中继端点 + 同集群备选（节点打满时换一台试）。 */
-  private relayCandidates: string[] = [];
   private relayCounter: number = 0;
   private connectResolve: (() => void) | undefined = undefined;
   private connectReject: ((err: Error) => void) | undefined = undefined;
@@ -344,7 +278,6 @@ export class RelayTransport {
     }
     this.notifiedClosed = false;
     this.attachAttempt = 0;
-    this.relayCandidates = [];
     this.closeVerdict = undefined;
     this.serverFallbackBudgetMs = 0;
     this.isUpgradedLegActive = undefined;
@@ -517,36 +450,25 @@ export class RelayTransport {
     this.sendControl('hello', payload);
   }
 
-  private sendControl(type: string, payload: Record<string, Object>, retried: boolean = false): void {
+  private sendControl(type: string, payload: Record<string, Object>): void {
     const ws = this.socket;
     if (ws === undefined) {
       throw new Error('relay control socket is not open');
     }
-    // 发送回调失败不等于链路已死：中继拥塞时 send 也会返回错误。
-    // 先重发一次同一帧（控制帧幂等），两次都失败才判死——以前一次失败就把整条连接掐了。
-    const onError = (detail: string): void => {
-      if (!retried) {
-        logWarn('relay control send failed; retrying');
-        setTimeout(() => {
-          try {
-            this.sendControl(type, payload, true);
-          } catch (e) {
-            this.fail(new Error('relay control send failed'));
-          }
-        }, 120);
-        return;
+    // 同一 socket 也承载握手与中继密文：发送失败不能证明对端没收到，禁止重发（上游 355fa920）。
+    const onError = (): void => {
+      if (this.socket === ws) {
+        this.fail(new Error('relay control send failed'));
       }
-      logWarn('relay control send failed twice; closing');
-      this.fail(new Error('relay control send failed'));
     };
     try {
       ws.send(buildControlFrameJson(type, payload), (err: Error, value: boolean) => {
         if (err) {
-          onError('callback');
+          onError();
         }
       });
     } catch (e) {
-      onError('throw');
+      onError();
     }
   }
 
@@ -707,10 +629,6 @@ export class RelayTransport {
     this.relayEpochValue = relayEpoch;
     // 协议允许网关在 connect.accepted 里覆盖这条连接的回退预算，有就按更近的一次算。
     this.applyServerFallbackBudget(jsonValue(frame.payload, 'webrtcFallbackTimeoutMs'));
-    if (relayEndpoint.length > 0 && relayTicket.length > 0 && this.relayCandidates.length === 0) {
-      this.relayCandidates = buildRelayCandidates(relayEndpoint);
-      logInfo('relay candidate count=' + this.relayCandidates.length);
-    }
     // 先试 LAN 直连：成功就不用中继的数据面（中继节点满容量时这是唯一活路）。
     // 注意别把它塞进「有中继端点」的分支里——本机服务器经常压根不下发 relayEndpoint，
     // 数据面直接跑在 Control WS 上，那种情况下以前永远不会尝试直连。
@@ -1178,9 +1096,7 @@ export class RelayTransport {
             // 诊断只暴露 authority，不带凭据、路径与查询串
             const authority: RegExpMatchArray | null = relayEndpoint.match(/^wss?:\/\/(?:[^/?#]*@)?([^@/?#]+)/i);
             this.activeRelayHost = authority === null ? '' : authority[1];
-            lastGoodRelayEndpoint = relayEndpoint;
-            logInfo('relay.ready epoch=' + relayEpoch + ' conn=' + this.connectionId
-              + ' host=' + hostOfRelay(relayEndpoint));
+            logInfo('relay.ready epoch=' + relayEpoch + ' conn=' + this.connectionId);
             resolve();
             return;
           }

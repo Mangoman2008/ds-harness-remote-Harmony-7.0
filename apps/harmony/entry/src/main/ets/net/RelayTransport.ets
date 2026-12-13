@@ -87,7 +87,9 @@ export class AttachVerdict {
  */
 export function describeAttachFailure(code: number, reason: string): AttachVerdict {
   const verdict: AttachVerdict = new AttachVerdict();
-  const text: string = reason.trim();
+  // 原因串大小写/分隔符在不同网关版本里不一致（CONNECTION_FAILED / connection_failed /
+  // heartbeat timeout），统一小写后按「语义」比对，别因为写法差异把可恢复的断线判成授权失败。
+  const text: string = reason.trim().toLowerCase();
   if (code === 4008) {
     if (text.indexOf('capacity') >= 0) {
       verdict.message = '中继节点已满（4008 ' + reason + '），稍后重试；持续这样需要服务端给中继扩容';
@@ -147,12 +149,15 @@ export function describeControlClose(code: number, reason: string): CloseVerdict
     return verdict;
   }
   // 服务器重启：三个码都可能带这个原因，属于「等一会儿就好」，必须自动重连。
-  if ((code === 4001 || code === 4009 || code === 1013) && text === 'server shutdown') {
+  if ((code === 4001 || code === 4009 || code === 1013)
+    && (text === 'server shutdown' || text === 'server_shutdown')) {
     verdict.message = '服务器正在重启，稍后自动重连';
     return verdict;
   }
-  // 心跳超时只有这两个精确组合可重试；其余一律按授权/业务失败处理（上游 355fa920）。
-  if ((code === 4001 && text === 'CONNECTION_FAILED') || (code === 4009 && text === 'heartbeat timeout')) {
+  // 心跳超时/网络中断：这几个组合可恢复。4001 的原因串为空时按网络抖动处理（历史行为，
+  // 真正的凭据失效走 4002）——否则一次静默断网就会被判成「请重新登录」。
+  if ((code === 4001 && (text === 'connection_failed' || text === 'connection failed' || text.length === 0))
+    || (code === 4009 && (text === 'heartbeat timeout' || text === 'heartbeat_timeout' || text.length === 0))) {
     verdict.message = '心跳超时，正在重新连接';
     return verdict;
   }

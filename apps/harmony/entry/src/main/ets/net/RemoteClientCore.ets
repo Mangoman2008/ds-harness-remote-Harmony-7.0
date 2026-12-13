@@ -119,8 +119,15 @@ export class RemoteClientCore {
         sentAt = Date.now();
       }).catch((error: Error) => {
         finish(false, 'send failed');
+        // 发送失败基本等于链路已断（SecureTransport 发送失败会关连接）。
+        // 不要再把内部的 "RPC xxx send failed: 安全通道未连接" 抛到界面——用户看到的是
+        // 一长串 RPC 名，却不知道这只是一次断线，重连即可。
+        const text: string = error.message;
+        const linkDown: boolean = text.indexOf('安全通道') >= 0
+          || text.indexOf('relay connection') >= 0
+          || text.indexOf('closed') >= 0;
         this.rejectPending(requestId, new RemoteClientError('CONNECTION_FAILED',
-          `RPC ${method} send failed: ${error.message}`));
+          linkDown ? '与主机的连接已断开' : `RPC ${method} send failed: ${text}`));
       });
     });
   }

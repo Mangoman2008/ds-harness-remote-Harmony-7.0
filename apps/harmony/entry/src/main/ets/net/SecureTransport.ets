@@ -61,6 +61,8 @@ class DrainingLeg {
 }
 
 export class SecureTransport implements UpgradeableSecureChannel {
+  /** 等握手完成的上限：超过就按真正的连接失败处理（握手本身有 12s 预算）。 */
+  private static readonly SEND_WAIT_MS: number = 8000;
   private inner: RelayTransport;
   private identity: DeviceIdentity;
   private host: AuthorizedPeerDevice;
@@ -355,12 +357,46 @@ export class SecureTransport implements UpgradeableSecureChannel {
   }
 
   send(data: Uint8Array): Promise<void> {
-    const run = this.sendTail.then(() => this.sendNow(data));
+    const run = this.sendTail.then(() => this.sendWhenSecure(data));
     const swallow = (): void => {
       return;
     };
     this.sendTail = run.then(swallow, swallow);
     return run;
+  }
+
+  /**
+   * 等握手完成再发。Noise 握手走 Control WS，不经过这里；
+   * 但上层可能在 attach 完成后、握手回调之前就发 RPC（会话列表/自检/精简历史）。
+   * 以前这种「还没建好就发」会抛「安全通道未连接」，而 sendNow 的失败路径会直接
+   * failAndClose 把整条连接关掉 —— 表现就是连接刚成功又立刻失败。
+   * 这里改成有界等待（不重发、不丢帧，握手完成后的第一帧正常发出）。
+   */
+  private async sendWhenSecure(data: Uint8Array): Promise<void> {
+    await this.waitForSecure(SecureTransport.SEND_WAIT_MS);
+    return this.sendNow(data);
+  }
+
+  private isSecureReady(): boolean {
+    const noise = this.noise;
+    return noise !== undefined && noise.isComplete() && !this.closed;
+  }
+
+  private async waitForSecure(timeoutMs: number): Promise<void> {
+    const deadline: number = Date.now() + timeoutMs;
+    while (!this.isSecureReady()) {
+      if (this.closed) {
+        throw new Error('安全通道已关闭');
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('安全通道未连接');
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(() => {
+          resolve();
+        }, 30);
+      });
+    }
   }
 
   private async sendNow(data: Uint8Array): Promise<void> {

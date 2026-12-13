@@ -310,8 +310,13 @@ export class AppRuntime {
    * 复用连接、回前台体检都用这个阈值——以前只有 90 秒看门狗，用户早就点不动了。
    */
   private static readonly LINK_STALE_MS: number = 45000;
-  /** 一次连接（含握手、能力探测、订阅）的总预算：卡住就判超时，别让界面永远停在「正在连接」。 */
-  private static readonly CONNECT_DEADLINE_MS: number = 12000;
+  /**
+   * 建连看门狗（一次连接含握手、能力探测、订阅的总预算）：卡住就判超时，
+   * 别让界面永远停在「正在连接」。它是兜底，不是性能预算。
+   * 上游 0.6.11 用 30s；我们原来是 12s，主机在跑任务、会话列表大时经常
+   * 「握手 12 秒没走完」被误判成失败（日志里 stage=建立加密通道/读取主机信息）。
+   */
+  private static readonly CONNECT_DEADLINE_MS: number = 30000;
   /**
    * 「换网关重试一次」前的短暂等待：给上一条 socket 一点时间收尾，
    * 也避免在 catch 里同步递归调用 connectDevice（会重入看门狗与 teardown）。

@@ -270,6 +270,8 @@ export class AppRuntime {
   keepAliveDeviceId: string = '';
   /** 这次连接最终用的数据面：'' | 'relay' | 'lan' | 'p2p' | 'turn'。 */
   transportLabel: string = '';
+  /** 当前链路是否「慢」（中继）：决定加载预算与首屏快照条数。 */
+  private slowLink: boolean = false;
   /** 历史图片字节缓存：attachmentId -> base64（'' 表示取失败，别反复打主机）。 */
   private attachmentCache: Map<string, string> = new Map<string, string>();
   /** 断线时排队的消息（按会话），重连回到该会话后补发。 */
@@ -2573,6 +2575,52 @@ export class AppRuntime {
    * 当前数据面标签：带内升级腿优先（'lan' | 'p2p' | 'turn'），
    * 否则用中继自身的判定（含旧式 pre-auth 直连与 'relay'）。全部小写，与 UI 徽标一致。
    */
+  /** 中继下 follow 打开 25s / 首帧 60s / 列表 45s：中继实测只有 15–20 KB/s。 */
+  private static readonly SLOW_SESSION_LIST_BUDGET_MS: number = 45000;
+  /** 升级失败后这段时间内不再试，省得每次连接都白花 6~7 秒抢中继带宽。 */
+  private static readonly UPGRADE_COOLDOWN_MS: number = 10 * 60000;
+
+  private upgradeFailedAt: Map<string, number> = new Map<string, number>();
+
+  /** 链路快慢变化（中继 ↔ 直连）时同步给 HarnessClient / 列表预算。 */
+  private applySlowLink(label: string): void {
+    const slow: boolean = label === 'relay';
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    if (harness !== undefined) {
+      harness.setSlowLink(slow);
+    }
+    if (slow === this.slowLink) {
+      return;
+    }
+    this.slowLink = slow;
+    if (slow) {
+      LinkLog.write('conn', '中继链路：放宽加载预算（列表 45s / follow 打开 25s / 首帧 60s / 首屏 12 条）');
+    }
+  }
+
+  private upgradeOnCooldown(deviceId: string): boolean {
+    const at: number | undefined = this.upgradeFailedAt.get(deviceId);
+    if (at === undefined) {
+      return false;
+    }
+    if (Date.now() - at >= AppRuntime.UPGRADE_COOLDOWN_MS) {
+      this.upgradeFailedAt.delete(deviceId);
+      return false;
+    }
+    return true;
+  }
+
+  private markUpgradeFailure(deviceId: string): void {
+    if (deviceId.length > 0) {
+      this.upgradeFailedAt.set(deviceId, Date.now());
+    }
+  }
+
+  /** 中继下首屏快照少拿几条，更早的历史靠 session/page 翻页补。 */
+  private initialHistoryCount(): number {
+    return this.slowLink ? 12 : INITIAL_HISTORY_COUNT;
+  }
+
   private transportLabelFor(relay: RelayTransport): string {
     const upgrader: TransportUpgrader | undefined = this.upgrader;
     if (upgrader !== undefined) {
@@ -2878,7 +2926,8 @@ export class AppRuntime {
       const upgradeBridge: RtcBridge | undefined = this.rtcBridge;
       const upgradeCapable: boolean = features.capabilities.indexOf(TRANSPORT_UPGRADE_CAPABILITY) >= 0;
       if (HARMONY_LIVE_UPGRADE_ENABLED && plan !== undefined && plan.liveUpgrade
-        && relay.transportKind() === 'relay' && upgradeCapable && upgradeBridge !== undefined) {
+        && relay.transportKind() === 'relay' && upgradeCapable && upgradeBridge !== undefined
+        && !this.upgradeOnCooldown(deviceId)) {
         const bearer: string = this.netMonitor !== undefined ? this.netMonitor.type : 'unknown';
         // Wi-Fi/有线/未知链路先按 LAN 思路只吃本地候选；蜂窝网络才去取 TURN 配置。
         const preferLan: boolean = bearer !== 'cellular';
@@ -2898,6 +2947,7 @@ export class AppRuntime {
             return;
           }
           this.transportLabel = mode;
+          this.applySlowLink(mode);
           LinkLog.write('conn', '传输已升级 · ' + mode);
           logInfo('transport upgraded transport=' + mode);
           this.pushLinkEvent('传输已升级 · ' + mode);
@@ -2920,9 +2970,11 @@ export class AppRuntime {
         upgrader.promote(preferLan).then((upgraded: boolean) => {
           if (!upgraded) {
             logInfo('transport upgrade skipped; staying on relay');
+            this.markUpgradeFailure(deviceId);
           }
         }).catch(() => {
           logWarn('transport upgrade failed');
+          this.markUpgradeFailure(deviceId);
         });
         // 给快的直连路径一个有界窗口：LAN/P2P 能在历史/目录大请求之前切过去，
         // 高延迟蜂窝网络最多等 250ms 就回落到中继，不乱拖连接速度。
@@ -2975,6 +3027,7 @@ export class AppRuntime {
       this.connectedHostHarness = host.harnessVersion;
       this.connectedHostClient = host.clientVersion;
       this.transportLabel = this.transportLabelFor(relay);
+      this.applySlowLink(this.transportLabel);
       this.rememberCombo();
       LinkLog.write('conn', '已连接 · ' + this.transportLabel);
       logInfo('connected to host ' + host.deviceId + ' transport=' + this.transportLabel);
@@ -2995,11 +3048,18 @@ export class AppRuntime {
       // 连着主机时申请长时任务：熄屏/后台不再被系统冻结，心跳与直连都活着
       // 手机还会顺手把「胶囊」要轮播的几行字交给保活模块（PC 不启用）
       KeepAlive.setCapsuleProvider((): string[] => this.capsuleLines());
-      this.probeBotTeam();
+      // 中继（慢链路）下先别探测：Bot 自检 / 精简历史 与首屏会话列表抢同一条中继，
+      // 挪到首屏之后的定时器里补（fast 链路保持现状）。
+      const slowAtConnect: boolean = this.slowLink;
+      if (!slowAtConnect) {
+        this.probeBotTeam();
+      }
       this.startBotAutoPoll();
       KeepAlive.start().catch(() => undefined);
       // 精简历史：主机侧把历史工具参数/输出转摘要（remote.history.configure）
-      this.applyCompactHistory().catch(() => undefined);
+      if (!slowAtConnect) {
+        this.applyCompactHistory().catch(() => undefined);
+      }
       this.connectCount += 1;
       this.connectedAt = Date.now();
       if (this.lastDisconnectAt > 0) {
@@ -3037,6 +3097,10 @@ export class AppRuntime {
       setTimeout(() => {
         if (this.phase === PHASE_CHAT) {
           this.loadWorkspaces().catch(() => undefined);
+          if (slowAtConnect) {
+            this.probeBotTeam();
+            this.applyCompactHistory().catch(() => undefined);
+          }
         }
       }, 4000);
       return;
@@ -4209,7 +4273,7 @@ export class AppRuntime {
       this.oldestHistorySeq = -1;
       this.generating = false;
       this.notify();
-      const page: HistoryPage = await harness.sessionHistory(sessionId, -1, INITIAL_HISTORY_COUNT);
+      const page: HistoryPage = await harness.sessionHistory(sessionId, -1, this.initialHistoryCount());
       if (this.currentSessionId === sessionId) {
         this.messages = foldHistory(page.entries);
         this.rememberHistory(sessionId, this.messages);
@@ -6757,18 +6821,24 @@ export class AppRuntime {
   }
 
   private async sessionListWithRetry(harness: HarnessAlphaClient): Promise<HarnessRemoteSession[]> {
-    // 预算 20 秒：TURN/中继下实测主机回 session/list 要 9 秒上下（打点见诊断面板），
-    // 12 秒太紧——稍慢一点就白超时一次、再花 12 秒重试，用户看到的就是「列表一直转」。
+    // 预算：局域网 20 秒；中继只有十几 KB/s，给 45 秒并且不再自动重试
+    // （原来超时后重试一次，中继下最坏要等 12+12 秒才把错误摆到用户面前）。
+    const budget: number = this.slowLink
+      ? AppRuntime.SLOW_SESSION_LIST_BUDGET_MS : AppRuntime.SESSION_LIST_BUDGET_MS;
     try {
-      return await harness.sessionList(AppRuntime.SESSION_LIST_BUDGET_MS);
+      return await harness.sessionList(budget);
     } catch (error) {
       const wrapped: Error = asError(error);
       if (!(wrapped instanceof RemoteGatewayError) || wrapped.code !== 'RPC_TIMEOUT') {
         throw wrapped;
       }
+      if (this.slowLink) {
+        // 中继下再等一轮 45 秒没有意义：把错误交回界面，同时用户手里还有本地快照。
+        throw wrapped;
+      }
       logWarn('session/list timed out, retrying once');
       await delay(1500);
-      return await harness.sessionList(AppRuntime.SESSION_LIST_BUDGET_MS);
+      return await harness.sessionList(budget);
     }
   }
 
@@ -6841,7 +6911,7 @@ export class AppRuntime {
     this.generating = false;
     this.messages = cached !== undefined ? cached.slice() : [];
     this.notify();
-    const page: HistoryPage = await harness.sessionHistory(sessionId, -1, INITIAL_HISTORY_COUNT);
+    const page: HistoryPage = await harness.sessionHistory(sessionId, -1, this.initialHistoryCount());
     if (this.currentSessionId !== sessionId) {
       return;
     }

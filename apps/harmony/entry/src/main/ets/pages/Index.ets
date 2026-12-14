@@ -7059,7 +7059,9 @@ struct Index {
                     .fontColor(this.pal().text3)
                 }
               } else if (this.busy) {
-                Text(this.tr('正在加载会话…'))
+                Text(this.runtime.transportLabel === 'relay'
+                  ? this.tr('中继较慢，正在加载会话…')
+                  : this.tr('正在加载会话…'))
                   .fontSize(13)
                   .fontColor(this.pal().text3)
                   .padding(32)

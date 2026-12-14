@@ -231,6 +231,11 @@ export class HarnessAlphaClient {
   private assistantState: AssistantStreamState | undefined = undefined;
   private followGeneration: number = 0;
   private eventClientId: string = '';
+  /**
+   * 中继链路把 follow 的打开/首帧预算放宽：中继实测只有 15–20 KB/s，
+   * 30 条消息的首帧快照动辄几百 KB，按局域网口径的 12s/20s 必超时。
+   */
+  private slowLink: boolean = false;
 
   constructor(core: RemoteClientCore, hostSessionFormat: number,
     onFrame: (frame: HarnessClientFrame) => void) {
@@ -469,6 +474,11 @@ export class HarnessAlphaClient {
 
   /** 主机是否声明了 workspace.git.read.v1（0.6.8+ 才有 Git 审查）。 */
   private supportsWorkspaceGit: boolean = false;
+
+  /** 连接方式变化时由运行时告知：中继=true，直连/TURN=false。 */
+  setSlowLink(slow: boolean): void {
+    this.slowLink = slow;
+  }
 
   setHostCapabilities(capabilities: string[]): void {
     this.supportsWorkspaceGit = capabilities.includes('workspace.git.read.v1');
@@ -1397,7 +1407,7 @@ export class HarnessAlphaClient {
         throw error;
       }
       const detail: string = error instanceof Error ? error.message : String(error);
-      logWarn('openFollow failed once (');
+      logWarn('openFollow failed once (' + detail + ')');
       NetTrace.record('session/follow 自动重开', 0, '首次打开失败', true);
       await this.closeFollowStream();
       await delay(600);
@@ -1500,13 +1510,13 @@ export class HarnessAlphaClient {
     // `assistantStream` is a response-side snapshot field, never a request flag.
     const inner: Record<string, Object> = { 'request': request };
     const payload: Record<string, Object> = { 'args': inner };
-    // 流打开给 12 秒、首帧 20 秒：TURN 半开时干等会让用户以为卡死，
-    // 快速失败才能尽快走「重连并重新打开」。实测（中继下）打开 0.85s、首帧 0.77s，
-    // 留 14 倍以上余量，正常慢也不会误判。
+    // 流打开给 12 秒、首帧 20 秒（中继链路放宽到 25s/60s）：中继只有十几 KB/s，
+    // 30 条消息的首帧快照几百 KB 要几十秒，按局域网口径会把正常慢的中继判成失败。
     // 打点分两段：打开 RPC（谁在拖：链路还是主机）与首帧快照（主机回放历史要多久）。
     // 打开 RPC 本身的耗时由 RemoteClientCore 以 endpoint 为标签记，这里只补首帧这一段。
     const openStartedAt: number = Date.now();
-    const stream: RemoteGatewayStream = await this.gateway.open('session/follow', payload, handler, 12000);
+    const openBudget: number = this.slowLink ? 25000 : 12000;
+    const stream: RemoteGatewayStream = await this.gateway.open('session/follow', payload, handler, openBudget);
     const openMs: number = Date.now() - openStartedAt;
     if (generation !== this.followGeneration) {
       stream.close(false);
@@ -1516,7 +1526,7 @@ export class HarnessAlphaClient {
     const firstFrameAt: number = Date.now();
     let first: Object;
     try {
-      first = await withTimeout(firstFrame, 20000);
+      first = await withTimeout(firstFrame, this.slowLink ? 60000 : 20000);
     } catch (error) {
       // ArkTS 不允许 throw 任意类型（arkts-limited-throw），统一归一成 RemoteGatewayError
       const detail: string = error instanceof Error ? error.message : String(error);

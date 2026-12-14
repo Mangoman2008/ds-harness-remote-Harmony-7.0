@@ -185,6 +185,7 @@ function buildEnglish(): Map<string, string> {
   map.set('会话列表加载失败', 'Could not load sessions');
   map.set('正在重新加载…', 'Reloading…');
   map.set('正在加载会话…', 'Loading sessions…');
+  map.set('中继较慢，正在加载会话…', 'Slow relay link — loading sessions…');
   map.set('发送第一条消息开始对话', 'Send the first message to start');
   map.set('工作区名称', 'Workspace name');
   map.set('浏览文件', 'Browse files');

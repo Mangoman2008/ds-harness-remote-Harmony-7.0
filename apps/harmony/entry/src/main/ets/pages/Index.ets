@@ -7792,8 +7792,9 @@ struct Index {
           .width('100%')
           .padding({ top: 2, bottom: 2 })
         }
-        // 每颗控件各自一块玻璃，中间留缝断开，不再连成一整条
-        Row({ space: this.compactDock() ? 6 : 12 }) {
+        // 宽屏（PC）：所有控件收进同一块圆角矩形底板里，按钮不再"散落"在输入框外；
+        // 窄屏保持原来的分发式玻璃（各自一块、中间留缝）。
+        Row({ space: this.isWideLayout() ? 8 : (this.compactDock() ? 6 : 12) }) {
           // 图片：选相册里的图，压完挂在输入框上方，随下一次发送一起交给主机
           Row() {
             if (this.pickingImages) {
@@ -7812,17 +7813,18 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.compactDock() ? 20 : 23)
+          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
           // 对齐资讯类 App 的底栏光感：厚材质 + 低白度过衬，让下层内容模糊透上来
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: 1,
+          .border({ width: this.isWideLayout() ? 0 : 1,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
-          .backgroundColor(this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)')
-          .shadow({ radius: 14,
+          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
+            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
+          .shadow({ radius: this.isWideLayout() ? 0 : 14,
             color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
             offsetX: 0, offsetY: 6 })
           .clip(true)
@@ -7845,14 +7847,15 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.compactDock() ? 20 : 23)
-          .backgroundColor(this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)')
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
+          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
+            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
+          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: 1,
+          .border({ width: this.isWideLayout() ? 0 : 1,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
           .onClick(() => {
             this.attachFile();
@@ -7869,14 +7872,15 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.compactDock() ? 20 : 23)
-          .backgroundColor(this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)')
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
+          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
+            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
+          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: 1,
+          .border({ width: this.isWideLayout() ? 0 : 1,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
           .onClick(() => {
             // 一键出「写作辅助」面板：提示词库 / 全屏编辑（长按在鼠标与触控下都不稳，已弃用）
@@ -7895,14 +7899,15 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.compactDock() ? 20 : 23)
-          .backgroundColor(this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)')
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
+          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
+            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
+          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: 1,
+          .border({ width: this.isWideLayout() ? 0 : 1,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
           .onClick(() => {
             this.composerExpanded = true;
@@ -7951,10 +7956,12 @@ struct Index {
               }
             })
             // 聚焦时整块底提亮（等同于两侧按键被点亮），背景层一定可见
-            .backgroundColor(this.inputFocused
-              ? (this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.66)')
-              : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
-            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+            .backgroundColor(this.isWideLayout()
+              ? 'rgba(0,0,0,0)'
+              : (this.inputFocused
+                ? (this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.66)')
+                : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)')))
+            .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
               colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
               adaptiveColor: AdaptiveColor.DEFAULT,
               blurOptions: { grayscale: [0, 12] }
@@ -7964,8 +7971,8 @@ struct Index {
             .lineHeight(this.fs(22))
             .placeholderColor(this.pal().text3)
             .caretColor('#22D3EE')
-            .borderRadius(23)
-            .border({ width: 1,
+            .borderRadius(this.isWideLayout() ? 12 : 23)
+            .border({ width: this.isWideLayout() ? 0 : 1,
               color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
             .padding({ left: 18, right: 18, top: 12, bottom: 12 })
             .onFocus(() => {
@@ -8026,15 +8033,17 @@ struct Index {
               .width(46)
               .height(46)
               .textAlign(TextAlign.Center)
-              .backgroundColor(this.stopGuardActive() ? this.pal().chip : 'rgba(248,87,73,0.12)')
-              .borderRadius(23)
-              .border({ width: 1, color: this.stopGuardActive() ? this.pal().border : 'rgba(248,87,73,0.35)' })
-              .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+              .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
+                : (this.stopGuardActive() ? this.pal().chip : 'rgba(248,87,73,0.12)'))
+              .borderRadius(this.isWideLayout() ? 12 : 23)
+              .border({ width: this.isWideLayout() ? 0 : 1,
+                color: this.stopGuardActive() ? this.pal().border : 'rgba(248,87,73,0.35)' })
+              .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
                 colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                 adaptiveColor: AdaptiveColor.DEFAULT,
                 blurOptions: { grayscale: [0, 12] }
               })
-              .shadow({ radius: 12,
+              .shadow({ radius: this.isWideLayout() ? 0 : 12,
                 color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
                 offsetX: 0, offsetY: 5 })
               .clip(true)
@@ -8067,7 +8076,7 @@ struct Index {
             .backgroundColor(this.stopGuardActive() ? this.pal().chip : '#F85749')
             .borderRadius(21)
             .opacity(this.stopGuardActive() ? 0.5 : 1)
-            .shadow({ radius: 12, color: 'rgba(248,87,73,0.40)', offsetX: 0, offsetY: 5 })
+            .shadow({ radius: this.isWideLayout() ? 0 : 12, color: 'rgba(248,87,73,0.40)', offsetX: 0, offsetY: 5 })
             .onClick(() => {
               if (this.stopGuardActive()) {
                 this.stopGuardToast();
@@ -8085,7 +8094,7 @@ struct Index {
             .textAlign(TextAlign.Center)
             .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .borderRadius(23)
-            .shadow({ radius: 12, color: 'rgba(77,107,254,0.45)', offsetX: 0, offsetY: 5 })
+            .shadow({ radius: this.isWideLayout() ? 0 : 12, color: 'rgba(77,107,254,0.45)', offsetX: 0, offsetY: 5 })
             .clip(true)
             .opacity(this.reconnecting ? 0.45 : 1)
             .overlay(this.DockSpot(52), { align: Alignment.Center })
@@ -8110,6 +8119,11 @@ struct Index {
           }
         }
         .width('100%')
+        .padding({ left: this.isWideLayout() ? 6 : 0, right: this.isWideLayout() ? 6 : 0,
+          top: this.isWideLayout() ? 5 : 0, bottom: this.isWideLayout() ? 5 : 0 })
+        .backgroundColor(this.isWideLayout() ? this.chatBubbleSurface() : 'rgba(0,0,0,0)')
+        .borderRadius(this.isWideLayout() ? 22 : 0)
+        .border({ width: this.isWideLayout() ? 1 : 0, color: this.pal().border })
         .onAreaChange((oldValue: Area, newValue: Area) => {
           const height: number = Number(newValue.height);
           if (height > 0 && Math.abs(height - this.dockHeight) > 0.5) {
@@ -8122,7 +8136,7 @@ struct Index {
       }
       .width('100%')
       .constraintSize({ maxWidth: this.chatMaxWidth() })
-      .padding({ left: 12, right: 12, top: 8, bottom: 0 })
+      .padding({ left: 12, right: 12, top: 8, bottom: this.isWideLayout() ? 10 : 0 })
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center)
@@ -16245,41 +16259,47 @@ struct Index {
   /** 输入框聚焦时的一层柔光：左右两端各留一点扩散，视觉上和两侧按键的光连成一条。 */
   @Builder
   InputGlow() {
-    Column()
-      .width('100%')
-      .height('100%')
-      .radialGradient({
-        center: ['50%', '42%'],
-        radius: 220,
-        colors: [
-          ['rgba(255,255,255,0.58)', 0],
-          ['rgba(255,255,255,0.26)', 0.45],
-          ['rgba(255,255,255,0.08)', 0.75],
-          ['rgba(255,255,255,0)', 1]
-        ]
-      })
-      .opacity(this.inputFocused ? 1 : 0.72)
-      .animation({ duration: 220, curve: Curve.EaseOut })
-      .hitTestBehavior(HitTestMode.None)
+    // 宽屏输入框已经并入统一圆角底板：这层柔光没了胶囊边框约束会糊成一块白方块，直接不画。
+    if (!this.isWideLayout()) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .radialGradient({
+          center: ['50%', '42%'],
+          radius: 220,
+          colors: [
+            ['rgba(255,255,255,0.58)', 0],
+            ['rgba(255,255,255,0.26)', 0.45],
+            ['rgba(255,255,255,0.08)', 0.75],
+            ['rgba(255,255,255,0)', 1]
+          ]
+        })
+        .opacity(this.inputFocused ? 1 : 0.72)
+        .animation({ duration: 220, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
+    }
   }
 
   /** 单块玻璃上的跟手光斑：谁被按就亮谁，坐标就是那一块自己的局部坐标。 */
   @Builder
   DockSpot(radius: number) {
-    Column()
-      .width('100%')
-      .height('100%')
-      .radialGradient({
-        center: [this.dockLightX, this.dockLightY],
-        radius: radius,
-        colors: [
-          ['rgba(255,255,255,0.62)', 0],
-          ['rgba(255,255,255,0.20)', 0.45],
-          ['rgba(255,255,255,0)', 1]
-        ]
-      })
-      .opacity(this.dockLightOpacity)
-      .hitTestBehavior(HitTestMode.None)
+    // 宽屏按钮已平铺进统一底板，没有圆形玻璃可依附，光斑会露出方角，同样不画。
+    if (!this.isWideLayout()) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .radialGradient({
+          center: [this.dockLightX, this.dockLightY],
+          radius: radius,
+          colors: [
+            ['rgba(255,255,255,0.62)', 0],
+            ['rgba(255,255,255,0.20)', 0.45],
+            ['rgba(255,255,255,0)', 1]
+          ]
+        })
+        .opacity(this.dockLightOpacity)
+        .hitTestBehavior(HitTestMode.None)
+    }
   }
 
   /** 顶栏图标：22 的图形 + 40 的点击区，齿轮/加号/三横摆在一起比例才一致。 */

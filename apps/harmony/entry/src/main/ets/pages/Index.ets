@@ -4715,6 +4715,21 @@ struct Index {
     })
   }
 
+  /**
+   * PC/宽屏下壁纸只当氛围：再加一层冷色蒙层，别让气泡和文字被照片搅糊。
+   */
+  private wideChatScrim(): string {
+    return this.isDarkUi ? 'rgba(6,9,18,0.42)' : 'rgba(244,247,252,0.42)';
+  }
+
+  /**
+   * 宽屏消息气泡底色：手机沿用半透明玻璃，PC 上用面板色（各主题都自带实底），
+   * 这样壁纸、半透明气泡、灰字叠在一起的问题就没了。
+   */
+  private chatBubbleSurface(): string {
+    return this.isWideLayout() ? this.pal().panel : this.pal().inputBg;
+  }
+
   /** 壁纸压暗色：淡/中/浓三档，深浅色各一套。 */
   private wallpaperScrim(): string {
     if (this.isDarkUi) {
@@ -6716,6 +6731,13 @@ struct Index {
             .width('100%')
             .height('100%')
             .backgroundColor(this.wallpaperScrim())
+          // PC/宽屏再来一层：壁纸只当氛围，气泡与文字必须清楚
+          if (this.isWideLayout()) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(this.wideChatScrim())
+          }
         }
         .width('100%')
         .height('100%')
@@ -7012,7 +7034,7 @@ struct Index {
         .borderRadius(10)
         .margin({ left: 16, right: 16, top: 6 })
       }
-      List({ scroller: this.scroller, space: 14 }) {
+      List({ scroller: this.scroller, space: this.isWideLayout() ? 16 : 14 }) {
         if (this.historyHasMore || this.loadingOlderHistory) {
           ListItem() {
             Row({ space: 8 }) {
@@ -11430,9 +11452,11 @@ struct Index {
               }
             }
             .width('100%')
-            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-            .backgroundColor(this.pal().chip)
+            .padding({ left: this.isWideLayout() ? 10 : 8, right: 8,
+              top: this.isWideLayout() ? 4 : 6, bottom: this.isWideLayout() ? 4 : 6 })
+            .backgroundColor(this.isWideLayout() ? Color.Transparent : this.pal().chip)
             .borderRadius(8)
+            .border({ width: this.isWideLayout() ? { left: 2 } : 0, color: 'rgba(34,211,238,0.35)' })
             .alignItems(HorizontalAlign.Start)
           }
           this.AssistantTextBody(item, item.streaming)
@@ -11471,9 +11495,12 @@ struct Index {
             }
           }
         }
-        .padding({ top: 10, bottom: 10, left: 14, right: 14 })
-        .backgroundColor(this.pal().inputBg)
+        .padding({ top: this.isWideLayout() ? 12 : 10, bottom: this.isWideLayout() ? 12 : 10,
+          left: this.isWideLayout() ? 16 : 14, right: this.isWideLayout() ? 16 : 14 })
+        .backgroundColor(this.chatBubbleSurface())
         .borderRadius(16)
+        .border({ width: this.isWideLayout() ? 1 : 0,
+          color: this.hoverMessageId === item.id ? this.pal().borderStrong : this.pal().border })
         .alignItems(HorizontalAlign.Start)
         .gesture(LongPressGesture().onAction(() => {
           this.offerMessageActions(item);
@@ -13914,8 +13941,9 @@ struct Index {
             }
             .width('100%')
             .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-            .backgroundColor(this.pal().inputBg)
+            .backgroundColor(this.chatBubbleSurface())
             .borderRadius(14)
+            .border({ width: this.isWideLayout() ? 1 : 0, color: this.pal().border })
             .alignItems(HorizontalAlign.Start)
             Text(this.botRowClock(item.timestamp, item.botLive))
               .fontSize(this.fs(9))

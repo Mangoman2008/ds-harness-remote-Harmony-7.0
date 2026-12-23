@@ -4787,7 +4787,8 @@ struct Index {
    * 这样壁纸、半透明气泡、灰字叠在一起的问题就没了。
    */
   private chatBubbleSurface(): string {
-    return this.isWideLayout() ? this.pal().panel : this.pal().inputBg;
+    // 手机/宽屏统一用面板实底：壁纸 + 半透明气泡 + 灰字叠一起会糊。
+    return this.pal().panel;
   }
 
   /** 壁纸压暗色：淡/中/浓三档，深浅色各一套。 */
@@ -6791,13 +6792,11 @@ struct Index {
             .width('100%')
             .height('100%')
             .backgroundColor(this.wallpaperScrim())
-          // PC/宽屏再来一层：壁纸只当氛围，气泡与文字必须清楚
-          if (this.isWideLayout()) {
-            Column()
-              .width('100%')
-              .height('100%')
-              .backgroundColor(this.wideChatScrim())
-          }
+          // 再来一层：壁纸只当氛围，气泡与文字必须清楚（手机也加，避免糊成一片）
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.wideChatScrim())
         }
         .width('100%')
         .height('100%')
@@ -7955,7 +7954,7 @@ struct Index {
         }
         // 宽屏（PC）：所有控件收进同一块圆角矩形底板里，按钮不再"散落"在输入框外；
         // 窄屏保持原来的分发式玻璃（各自一块、中间留缝）。
-        Row({ space: this.isWideLayout() ? 8 : (this.compactDock() ? 6 : 12) }) {
+        Row({ space: this.compactDock() ? 6 : 8 }) {
           // 图片：选相册里的图，压完挂在输入框上方，随下一次发送一起交给主机
           Row() {
             if (this.pickingImages) {
@@ -7974,22 +7973,20 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
+          .borderRadius(12)
           // 对齐资讯类 App 的底栏光感：厚材质 + 低白度过衬，让下层内容模糊透上来
-          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
+          .backgroundBlurStyle(BlurStyle.NONE, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: this.isWideLayout() ? 0 : 1,
+          .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
-          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
-            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
-          .shadow({ radius: this.isWideLayout() ? 0 : 14,
+          .backgroundColor('rgba(0,0,0,0)')
+          .shadow({ radius: 0,
             color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
             offsetX: 0, offsetY: 6 })
           .clip(true)
-          .overlay(this.DockSpot(52), { align: Alignment.Center })
           .onTouch((event: TouchEvent) => {
             this.trackDockLight(event);
           })
@@ -8008,15 +8005,14 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
-          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
-            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
-          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
+          .borderRadius(12)
+          .backgroundColor('rgba(0,0,0,0)')
+          .backgroundBlurStyle(BlurStyle.NONE, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: this.isWideLayout() ? 0 : 1,
+          .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
           .onClick(() => {
             this.attachFile();
@@ -8033,15 +8029,14 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
-          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
-            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
-          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
+          .borderRadius(12)
+          .backgroundColor('rgba(0,0,0,0)')
+          .backgroundBlurStyle(BlurStyle.NONE, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: this.isWideLayout() ? 0 : 1,
+          .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
           .onClick(() => {
             // 一键出「写作辅助」面板：提示词库 / 全屏编辑（长按在鼠标与触控下都不稳，已弃用）
@@ -8060,15 +8055,14 @@ struct Index {
           .height(this.compactDock() ? 40 : 46)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .borderRadius(this.isWideLayout() ? 12 : (this.compactDock() ? 20 : 23))
-          .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
-            : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)'))
-          .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
+          .borderRadius(12)
+          .backgroundColor('rgba(0,0,0,0)')
+          .backgroundBlurStyle(BlurStyle.NONE, {
             colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             adaptiveColor: AdaptiveColor.DEFAULT,
             blurOptions: { grayscale: [0, 12] }
           })
-          .border({ width: this.isWideLayout() ? 0 : 1,
+          .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
           .onClick(() => {
             this.composerExpanded = true;
@@ -8117,12 +8111,8 @@ struct Index {
               }
             })
             // 聚焦时整块底提亮（等同于两侧按键被点亮），背景层一定可见
-            .backgroundColor(this.isWideLayout()
-              ? 'rgba(0,0,0,0)'
-              : (this.inputFocused
-                ? (this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.66)')
-                : (this.isDarkUi ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.40)')))
-            .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
+            .backgroundColor('rgba(0,0,0,0)')
+            .backgroundBlurStyle(BlurStyle.NONE, {
               colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
               adaptiveColor: AdaptiveColor.DEFAULT,
               blurOptions: { grayscale: [0, 12] }
@@ -8132,8 +8122,8 @@ struct Index {
             .lineHeight(this.fs(22))
             .placeholderColor(this.pal().text3)
             .caretColor('#22D3EE')
-            .borderRadius(this.isWideLayout() ? 12 : 23)
-            .border({ width: this.isWideLayout() ? 0 : 1,
+            .borderRadius(12)
+            .border({ width: 0,
               color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
             .padding({ left: 18, right: 18, top: 12, bottom: 12 })
             .onFocus(() => {
@@ -8146,7 +8136,6 @@ struct Index {
             // 生成中保持可输入：否则「插话」无从谈起。
             .enabled(true)
             // 光斑放最后画：否则会被 TextArea 自己的玻璃底盖住（这次是真看不见的原因）
-            .overlay(this.InputGlow(), { align: Alignment.Center })
             .onFocus(() => {
               if (this.stickToBottom) {
                 setTimeout(() => {
@@ -8176,7 +8165,6 @@ struct Index {
             .padding({ left: this.compactDock() ? 14 : 12, right: this.compactDock() ? 8 : 12,
               top: 10, bottom: 10 })
             // 跟手光斑：坐标就是这块自己的局部坐标
-            .overlay(this.DockSpot(96), { align: Alignment.Center })
             .onTouch((event: TouchEvent) => {
               this.trackDockLight(event);
             })
@@ -8194,21 +8182,19 @@ struct Index {
               .width(46)
               .height(46)
               .textAlign(TextAlign.Center)
-              .backgroundColor(this.isWideLayout() ? 'rgba(0,0,0,0)'
-                : (this.stopGuardActive() ? this.pal().chip : 'rgba(248,87,73,0.12)'))
-              .borderRadius(this.isWideLayout() ? 12 : 23)
-              .border({ width: this.isWideLayout() ? 0 : 1,
+              .backgroundColor('rgba(0,0,0,0)')
+              .borderRadius(12)
+              .border({ width: 0,
                 color: this.stopGuardActive() ? this.pal().border : 'rgba(248,87,73,0.35)' })
-              .backgroundBlurStyle(this.isWideLayout() ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK, {
+              .backgroundBlurStyle(BlurStyle.NONE, {
                 colorMode: this.isDarkUi ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                 adaptiveColor: AdaptiveColor.DEFAULT,
                 blurOptions: { grayscale: [0, 12] }
               })
-              .shadow({ radius: this.isWideLayout() ? 0 : 12,
+              .shadow({ radius: 0,
                 color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
                 offsetX: 0, offsetY: 5 })
               .clip(true)
-              .overlay(this.DockSpot(52), { align: Alignment.Center })
               .onTouch((event: TouchEvent) => {
                 this.trackDockLight(event);
               })
@@ -8237,7 +8223,7 @@ struct Index {
             .backgroundColor(this.stopGuardActive() ? this.pal().chip : '#F85749')
             .borderRadius(21)
             .opacity(this.stopGuardActive() ? 0.5 : 1)
-            .shadow({ radius: this.isWideLayout() ? 0 : 12, color: 'rgba(248,87,73,0.40)', offsetX: 0, offsetY: 5 })
+            .shadow({ radius: 0, color: 'rgba(248,87,73,0.40)', offsetX: 0, offsetY: 5 })
             .onClick(() => {
               if (this.stopGuardActive()) {
                 this.stopGuardToast();
@@ -8255,10 +8241,9 @@ struct Index {
             .textAlign(TextAlign.Center)
             .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
             .borderRadius(23)
-            .shadow({ radius: this.isWideLayout() ? 0 : 12, color: 'rgba(77,107,254,0.45)', offsetX: 0, offsetY: 5 })
+            .shadow({ radius: 0, color: 'rgba(77,107,254,0.45)', offsetX: 0, offsetY: 5 })
             .clip(true)
             .opacity(this.reconnecting ? 0.45 : 1)
-            .overlay(this.DockSpot(52), { align: Alignment.Center })
             // 不给键盘焦点：焦点落到发送键上时，Enter/Space 会变成「发送」，
             // PC 用户按 Enter 想换行却把消息发出去了。鼠标点它照样能发。
             .focusable(false)
@@ -8280,11 +8265,10 @@ struct Index {
           }
         }
         .width('100%')
-        .padding({ left: this.isWideLayout() ? 6 : 0, right: this.isWideLayout() ? 6 : 0,
-          top: this.isWideLayout() ? 5 : 0, bottom: this.isWideLayout() ? 5 : 0 })
-        .backgroundColor(this.isWideLayout() ? this.chatBubbleSurface() : 'rgba(0,0,0,0)')
-        .borderRadius(this.isWideLayout() ? 22 : 0)
-        .border({ width: this.isWideLayout() ? 1 : 0, color: this.pal().border })
+        .padding({ left: 6, right: 6, top: 5, bottom: 5 })
+        .backgroundColor(this.chatBubbleSurface())
+        .borderRadius(22)
+        .border({ width: 1, color: this.pal().border })
         .onAreaChange((oldValue: Area, newValue: Area) => {
           const height: number = Number(newValue.height);
           if (height > 0 && Math.abs(height - this.dockHeight) > 0.5) {
@@ -8297,7 +8281,7 @@ struct Index {
       }
       .width('100%')
       .constraintSize({ maxWidth: this.chatMaxWidth() })
-      .padding({ left: 12, right: 12, top: 8, bottom: this.isWideLayout() ? 10 : 0 })
+      .padding({ left: 12, right: 12, top: 8, bottom: 10 })
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center)
@@ -11591,11 +11575,10 @@ struct Index {
               }
             }
             .width('100%')
-            .padding({ left: this.isWideLayout() ? 10 : 8, right: 8,
-              top: this.isWideLayout() ? 4 : 6, bottom: this.isWideLayout() ? 4 : 6 })
-            .backgroundColor(this.isWideLayout() ? Color.Transparent : this.pal().chip)
+            .padding({ left: 10, right: 8, top: 4, bottom: 4 })
+            .backgroundColor(Color.Transparent)
             .borderRadius(8)
-            .border({ width: this.isWideLayout() ? { left: 2 } : 0, color: 'rgba(34,211,238,0.35)' })
+            .border({ width: { left: 2 }, color: 'rgba(34,211,238,0.35)' })
             .alignItems(HorizontalAlign.Start)
           }
           this.AssistantTextBody(item, item.streaming)
@@ -11634,11 +11617,10 @@ struct Index {
             }
           }
         }
-        .padding({ top: this.isWideLayout() ? 12 : 10, bottom: this.isWideLayout() ? 12 : 10,
-          left: this.isWideLayout() ? 16 : 14, right: this.isWideLayout() ? 16 : 14 })
+        .padding({ top: 12, bottom: 12, left: 16, right: 16 })
         .backgroundColor(this.chatBubbleSurface())
         .borderRadius(16)
-        .border({ width: this.isWideLayout() ? 1 : 0,
+        .border({ width: 1,
           color: this.hoverMessageId === item.id ? this.pal().borderStrong : this.pal().border })
         .alignItems(HorizontalAlign.Start)
         .gesture(LongPressGesture().onAction(() => {
@@ -14082,7 +14064,7 @@ struct Index {
             .padding({ left: 12, right: 12, top: 9, bottom: 9 })
             .backgroundColor(this.chatBubbleSurface())
             .borderRadius(14)
-            .border({ width: this.isWideLayout() ? 1 : 0, color: this.pal().border })
+            .border({ width: 1, color: this.pal().border })
             .alignItems(HorizontalAlign.Start)
             Text(this.botRowClock(item.timestamp, item.botLive))
               .fontSize(this.fs(9))

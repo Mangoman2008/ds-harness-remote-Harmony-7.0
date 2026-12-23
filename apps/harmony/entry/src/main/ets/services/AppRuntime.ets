@@ -2611,6 +2611,10 @@ export class AppRuntime {
   private static readonly UPGRADE_COOLDOWN_MS: number = 10 * 60000;
 
   private upgradeFailedAt: Map<string, number> = new Map<string, number>();
+  /** 首屏（会话列表 + 首条会话）是否已加载完；决定第二轮 ICE 升级何时发起。 */
+  private firstScreenLoaded: boolean = false;
+  /** 第一轮 LAN-only 失败后，第二轮（带 STUN/TURN）被推迟到首屏之后。 */
+  private upgradeIceRetryPending: boolean = false;
 
   /** 链路快慢变化（中继 ↔ 直连）时同步给 HarnessClient / 列表预算。 */
   private applySlowLink(label: string): void {
@@ -2626,6 +2630,47 @@ export class AppRuntime {
     if (slow) {
       LinkLog.write('conn', '中继链路：放宽加载预算（列表 45s / follow 打开 25s / 首帧 60s / 首屏 12 条）');
     }
+  }
+
+  /**
+   * 启动带内升级：先按 LAN-only 试一轮（同局域网时最快）；失败再取一次 STUN/TURN
+   * 配置试 P2P/TURN。慢链路（中继）下不能在建连瞬间跑——首屏会话列表要占满
+   * 十几 KB/s 的中继管道，offer RPC 会排在它后面直到 8 秒超时（实测手机连
+   * MatePad Edge 时就是这样）。所以慢链路由连接流程在首屏之后才调这里。
+   */
+  private startTransportUpgrade(upgrader: TransportUpgrader, preferLan: boolean, deviceId: string): void {
+    upgrader.promote(preferLan).then((upgraded: boolean) => {
+      if (upgraded) {
+        return;
+      }
+      logInfo('transport upgrade skipped; staying on relay');
+      if (!preferLan) {
+        this.markUpgradeFailure(deviceId);
+        return;
+      }
+      // Wi-Fi 下第一轮只带了本地候选（为了同局域网时最快）。打不通说明对端
+      // 大概率不在同一个局域网——再取一次 STUN/TURN 配置试 P2P/TURN，
+      // 不然跨网主机就永远卡在中继上（这就是用户说的「老是走中继」）。
+      if (!this.firstScreenLoaded) {
+        // 首屏还在下大包：现在跑第二轮 offer 只会排队超时，等首屏铺开再补。
+        logInfo('transport upgrade lan-only missed; ice retry deferred until first screen');
+        this.upgradeIceRetryPending = true;
+        return;
+      }
+      logInfo('transport upgrade lan-only missed; retry with ice servers');
+      upgrader.promote(false).then((second: boolean) => {
+        if (!second) {
+          logInfo('transport upgrade skipped after ice retry; staying on relay');
+          this.markUpgradeFailure(deviceId);
+        }
+      }).catch(() => {
+        logWarn('transport upgrade failed');
+        this.markUpgradeFailure(deviceId);
+      });
+    }).catch(() => {
+      logWarn('transport upgrade failed');
+      this.markUpgradeFailure(deviceId);
+    });
   }
 
   private upgradeOnCooldown(deviceId: string): boolean {
@@ -3001,33 +3046,13 @@ export class AppRuntime {
         const upgrader: TransportUpgrader = new TransportUpgrader(upgraderOptions);
         createdUpgrader = upgrader;
         this.upgrader = upgrader;
+        // 首屏还没铺开：第一轮（LAN-only）现在就跑；若它没接通，第二轮（带 STUN/TURN）
+        // 推迟到首屏之后——否则 offer RPC 会排在大份 session/list 后面 8 秒超时
+        // （实测手机连 MatePad Edge 时就是这样）。
+        this.firstScreenLoaded = false;
+        this.upgradeIceRetryPending = false;
         // 后台协商，绝不挡连接主链路；失败就当没升级，继续用中继。
-        upgrader.promote(preferLan).then((upgraded: boolean) => {
-          if (upgraded) {
-            return;
-          }
-          logInfo('transport upgrade skipped; staying on relay');
-          if (!preferLan) {
-            this.markUpgradeFailure(deviceId);
-            return;
-          }
-          // Wi-Fi 下第一轮只带了本地候选（为了同局域网时最快）。打不通说明对端
-          // 大概率不在同一个局域网——再取一次 STUN/TURN 配置试 P2P/TURN，
-          // 不然跨网主机就永远卡在中继上（这就是用户说的「老是走中继」）。
-          logInfo('transport upgrade lan-only missed; retry with ice servers');
-          upgrader.promote(false).then((second: boolean) => {
-            if (!second) {
-              logInfo('transport upgrade skipped after ice retry; staying on relay');
-              this.markUpgradeFailure(deviceId);
-            }
-          }).catch(() => {
-            logWarn('transport upgrade failed');
-            this.markUpgradeFailure(deviceId);
-          });
-        }).catch(() => {
-          logWarn('transport upgrade failed');
-          this.markUpgradeFailure(deviceId);
-        });
+        this.startTransportUpgrade(upgrader, preferLan, deviceId);
         // 给快的直连路径一个有界窗口：LAN/P2P 能在历史/目录大请求之前切过去，
         // 高延迟蜂窝网络最多等 250ms 就回落到中继，不乱拖连接速度。
         this.setConnectStage('尝试直连数据面…');
@@ -3146,6 +3171,16 @@ export class AppRuntime {
       await this.loadSessionsAfterConnect();
       if (!this.isCurrentConnectAttempt(attempt) || this.harness !== harness) {
         return;
+      }
+      // 首屏铺开了：此前被推迟的第二轮升级（带 STUN/TURN）现在补发，中继管道空出来
+      // 了，offer/answer 不会再被大份 session/list 挡住。
+      this.firstScreenLoaded = true;
+      if (this.upgradeIceRetryPending) {
+        this.upgradeIceRetryPending = false;
+        const retryUpgrader: TransportUpgrader | undefined = this.upgrader;
+        if (retryUpgrader !== undefined) {
+          this.startTransportUpgrade(retryUpgrader, false, deviceId);
+        }
       }
       // 慢链路下的 Bot 自检 / 精简历史仍然要避开首屏：挪到首屏之后再做。
       if (slowAtConnect) {

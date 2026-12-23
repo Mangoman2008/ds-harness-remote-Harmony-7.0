@@ -10,7 +10,7 @@ import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { AppRuntime, ChatItem, ChatQuestion, DEFAULT_SERVER_URL, DEFAULT_ACCOUNT, PHASE_BOOT, PHASE_CHAT,
   PHASE_CONNECTING, PHASE_DEVICES, PHASE_SETUP, ModelOption, SlashCommand,
-  getAppRuntime, errorMessage, maskSecrets } from '../services/AppRuntime';
+  getAppRuntime, errorMessage, maskSecrets, FailedPromptRow } from '../services/AppRuntime';
 import { RemoteHostDevice } from '../model/Types';
 import { DirectoryEntry, HarnessWorkspace } from '../net/HarnessClient';
 import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
@@ -177,6 +177,10 @@ struct Index {
   @State sessionsLoadFailed: boolean = false;
   @State messages: ChatItem[] = [];
   @State generating: boolean = false;
+  /** 主机 inbox 里排队中的消息；存成 @State，避免每次重绘都新建数组。 */
+  @State queuedRows: ChatItem[] = [];
+  /** 发送失败、可逐条重试/丢弃的请求摘要。 */
+  @State failedRows: FailedPromptRow[] = [];
   /** 鱼娘台词的轮换计数（每 4 秒 +1，让同一状态下换着说）。 */
   @State petTalkTick: number = 0;
   private petTalkTimer: number = -1;
@@ -1035,6 +1039,8 @@ struct Index {
     this.historyHasMore = this.runtime.historyHasMore;
     this.loadingOlderHistory = this.runtime.loadingOlderHistory;
     this.messages = this.runtime.messages.slice();
+    this.queuedRows = this.runtime.queuedPrompts();
+    this.failedRows = this.runtime.failedPrompts();
     if (this.generating !== this.runtime.generating) {
       this.generating = this.runtime.generating;
       if (this.generating) {
@@ -3478,7 +3484,7 @@ struct Index {
     const source: ChatItem[] = this.messages;
     const last: ChatItem | undefined = source.length > 0 ? source[source.length - 1] : undefined;
     const key: string = `${source.length}|${last === undefined ? 0 : last.rev}|${this.languageMode}`
-      + `|${this.expandedRuns.join(',')}|${this.textScaleValue}`;
+      + `|${this.expandedRuns.join(',')}|${this.textScaleValue}|q${this.queuedRows.length}`;
     if (key === this.chatRowsKey) {
       return this.chatRowsCache;
     }
@@ -3486,6 +3492,11 @@ struct Index {
     let index: number = 0;
     while (index < source.length) {
       const item: ChatItem = source[index];
+      // 主机队列里的消息只在输入坞上方的排队条里出现，不混进会话流。
+      if (item.queued) {
+        index += 1;
+        continue;
+      }
       if (item.kind !== 'tool') {
         rows.push(item);
         index += 1;
@@ -6264,7 +6275,7 @@ struct Index {
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-          if (this.runtime.canRetry()) {
+          if (this.runtime.errorMsg.length > 0 && this.runtime.canRetry()) {
             Text(this.runtime.retryLabel())
               .fontSize(this.fs(12))
               .fontColor('#FFFFFF')
@@ -6272,7 +6283,7 @@ struct Index {
               .borderRadius(10)
               .backgroundColor('#F85749')
               .onClick(() => {
-                this.runtime.retryLastError();
+                if (this.runtime.errorMsg.length > 0) this.runtime.retryLastError();
               })
           }
           Text('✕')
@@ -6745,7 +6756,7 @@ struct Index {
           .fontSize(13)
           .fontColor('#F85749')
           .textAlign(TextAlign.Center)
-        if (this.runtime.canRetry()) {
+        if (this.runtime.errorMsg.length > 0 && this.runtime.canRetry()) {
           Button(this.runtime.retryLabel())
             .height(36)
             .fontSize(13)
@@ -6754,7 +6765,7 @@ struct Index {
             .borderRadius(18)
             .backgroundColor('#F85749')
             .onClick(() => {
-              this.runtime.retryLastError();
+              if (this.runtime.errorMsg.length > 0) this.runtime.retryLastError();
             })
         }
       }
@@ -7058,7 +7069,7 @@ struct Index {
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-          if (this.runtime.canRetry()) {
+          if (this.runtime.errorMsg.length > 0 && this.runtime.canRetry()) {
             Text(this.runtime.retryLabel())
               .fontSize(this.fs(12))
               .fontColor('#FFFFFF')
@@ -7066,7 +7077,7 @@ struct Index {
               .borderRadius(10)
               .backgroundColor('#F85749')
               .onClick(() => {
-                this.runtime.retryLastError();
+                if (this.runtime.errorMsg.length > 0) this.runtime.retryLastError();
               })
           }
           Text('✕')
@@ -7655,9 +7666,110 @@ struct Index {
     .padding({ left: 12, right: 12, bottom: 6 })
   }
 
+  /** 排队条：本轮还在跑时排进去的消息，逐条可插队或移出。 */
+  @Builder
+  QueueDock() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Text('⏳')
+          .fontSize(this.fs(11))
+        Text(this.tr('排队中') + ' ' + this.queuedRows.length)
+          .fontSize(this.fs(11))
+          .fontColor(this.pal().accent)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      ForEach(this.queuedRows, (item: ChatItem) => {
+        Row({ space: 8 }) {
+          Text(item.text.trim().length > 0 ? item.text.trim() : this.tr('等待执行'))
+            .fontSize(this.fs(12))
+            .fontColor(this.pal().text2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (item.queueItemId.length > 0) {
+            Text(this.tr('插队'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().accent)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor(this.pal().accentSoft)
+              .borderRadius(8)
+              .accessibilityText(this.tr('插队'))
+              .onClick(() => { this.runtime.steerQueued(item); })
+            Text(this.tr('移出'))
+              .fontSize(this.fs(11))
+              .fontColor(this.pal().text3)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .accessibilityText(this.tr('移出队列'))
+              .onClick(() => { this.runtime.removeQueued(item); })
+          }
+        }
+        .width('100%')
+      }, (item: ChatItem) => item.sessionId + ':' + item.id + ':' + item.queueItemId + ':' + item.text)
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .backgroundColor(this.pal().card)
+    .borderRadius(14)
+    .border({ width: 1, color: this.pal().border })
+    .margin({ bottom: 6 })
+  }
+
+  @Builder
+  FailedPromptDock() {
+    Scroll() {
+      Column({ space: 6 }) {
+        ForEach(this.failedRows, (row: FailedPromptRow) => {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text((row.imageCount > 0 ? this.tr('图片') + ' × ' + row.imageCount + '  ' : '')
+                + (this.uiSecretMask ? maskSecrets(row.text) : row.text))
+                .fontSize(this.fs(12))
+                .fontColor(this.pal().text)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.uiSecretMask ? maskSecrets(row.error) : row.error)
+                .fontSize(this.fs(11))
+                .fontColor(this.pal().danger)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Text(this.tr('重试'))
+              .fontSize(this.fs(12))
+              .fontColor(this.pal().accent)
+              .padding(8)
+              .onClick(() => { this.runtime.retryFailedPrompt(row.key); })
+            Text(this.tr('丢弃'))
+              .fontSize(this.fs(12))
+              .fontColor(this.pal().text3)
+              .padding(8)
+              .onClick(() => { this.runtime.discardFailedPrompt(row.key); })
+          }
+          .width('100%')
+        }, (row: FailedPromptRow) => row.key)
+      }
+      .width('100%')
+    }
+    .constraintSize({ maxHeight: 128 })
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .backgroundColor(this.pal().card)
+    .borderRadius(14)
+    .border({ width: 1, color: this.pal().border })
+    .margin({ bottom: 6 })
+  }
+
   @Builder
   ComposerDock() {
     Column() {
+      if (this.failedRows.length > 0) {
+        this.FailedPromptDock()
+      }
+      // 排队中的消息列在输入框正上方，与 Android 的 QueueDock 同位置。
+      if (this.queuedRows.length > 0) {
+        this.QueueDock()
+      }
       // 轮次导航 / 回到最新：放进输入坞自己的 Column，布局上不会与输入框重叠
         // 轮次导航：↑ 上一轮 / ↓ 下一轮 + 当前位置与上一轮用量（对齐 dsh-Go 的轮次导航）
         // 键盘弹起时整块隐藏：它会被输入坞压住，只露出一条白边和小箭头（真机上很难看）
@@ -10081,53 +10193,6 @@ struct Index {
             Text(this.tr('断线排队中 · 重连后自动发送'))
               .fontSize(this.fs(10))
               .fontColor('rgba(255,255,255,0.78)')
-          }
-          // 回合进行中的状态：一行小字 + 两个文字动作，和气泡里其他小标签同样式
-          if (item.sendState === 'turn-queued') {
-            Row({ space: 6 }) {
-              Text(this.tr('排队中'))
-                .fontSize(this.fs(10))
-                .fontColor('rgba(255,255,255,0.72)')
-              Text(this.tr('插队'))
-                .fontSize(this.fs(10))
-                .fontColor('#FFFFFF')
-                .fontWeight(FontWeight.Medium)
-                .padding({ left: 4, right: 4 })
-                .onClick(() => {
-                  this.runtime.promoteQueuedSend(item).then((note: string) => {
-                    promptAction.showToast({ message: note });
-                  }).catch((error: Error) => {
-                    promptAction.showToast({ message: errorMessage(error) });
-                  });
-                })
-              Text('·')
-                .fontSize(this.fs(10))
-                .fontColor('rgba(255,255,255,0.75)')
-              Text(this.tr('撤回'))
-                .fontSize(this.fs(10))
-                .fontColor('#FFFFFF')
-                .fontWeight(FontWeight.Medium)
-                .padding({ left: 4, right: 4 })
-                .onClick(() => {
-                  this.runtime.withdrawQueuedSend(item).then((note: string) => {
-                    promptAction.showToast({ message: note });
-                  }).catch((error: Error) => {
-                    promptAction.showToast({ message: errorMessage(error) });
-                  });
-                })
-            }
-            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-            // 气泡颜色会随主题变（浅色主题下白底白字看不见），操作条统一用深底白字
-            .backgroundColor('rgba(0,0,0,0.32)')
-            .borderRadius(7)
-          }
-          if (item.sendState === 'turn-steer') {
-            Text(this.tr('已插队'))
-              .fontSize(this.fs(10))
-              .fontColor('#FFFFFF')
-              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .backgroundColor('rgba(0,0,0,0.32)')
-              .borderRadius(7)
           }
           if (item.sendState === 'withdrawn') {
             Text(this.tr('已撤回'))

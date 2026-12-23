@@ -45,6 +45,7 @@ import { NetTrace, TraceSample } from '../util/NetTrace';
 import { LinkLog } from './LinkLog';
 import { HostCompat, HostCompatReport } from './HostCompat';
 import { KeepAlive } from './KeepAlive';
+import { keepQueuedUnlessHostSaysIn } from '../util/QueuedPrompts';
 
 // 首屏拉多少条历史：条数越多，主机经中继回放越久（更早的仍可 session/page 翻页）
 const INITIAL_HISTORY_COUNT: number = 30;
@@ -96,14 +97,6 @@ class QueuedSend {
   files: PromptFilePart[] = [];
   fileNames: string[] = [];
   at: number = 0;
-}
-
-/** 一条发送失败的用户消息：原样留住，重试时连图片和附件一起重发。 */
-class FailedSend {
-  text: string = '';
-  images: PromptImagePart[] = [];
-  files: PromptFilePart[] = [];
-  fileNames: string[] = [];
 }
 
 /** One rendered question inside a `question` chat card. */
@@ -158,6 +151,13 @@ export class ChatItem {
    *   'withdrawn'   排队中被撤回
    */
   sendState: string = '';
+  /**
+   * 这条消息还在主机队列里排队（本轮结束后才发出去）。
+   * 排队的消息不出现在会话流里，只列在输入框上方的队列条——否则和已发出的
+   * 消息长得一模一样，用户分不清哪条真的送出去了。
+   */
+  queued: boolean = false;
+  queueItemId: string = '';
   /** 用户消息里带的图片（标准 base64）；本地刚发的直接用，历史的按 attachmentId 拉。 */
   images: string[] = [];
   /** 用户消息里附带的文件名（只用于气泡展示，字节已经上传成 receipt）。 */
@@ -188,6 +188,26 @@ export class ChatItem {
   botLive: boolean = false;
   /** Bot 行带的历史图片引用（attachmentId），渲染时去 runtime.botImages 里取图。 */
   botImageRefs: string[] = [];
+}
+
+/** 失败消息条：只把摘要放进 ArkUI 状态，原始请求留在内存里按 key 找回。 */
+export class FailedPromptRow {
+  key: string = '';
+  text: string = '';
+  imageCount: number = 0;
+  error: string = '';
+}
+
+/** 一次发送请求的完整上下文：失败后可原样重试，也可单独丢弃。 */
+interface PromptAttempt {
+  harness: HarnessAlphaClient;
+  sessionId: string;
+  item: ChatItem;
+  images: PromptImagePart[];
+  files: PromptFilePart[];
+  fileNames: string[];
+  mode: string;
+  failure?: FailedPromptRow;
 }
 
 /**
@@ -277,8 +297,9 @@ export class AppRuntime {
   private attachmentCache: Map<string, string> = new Map<string, string>();
   /** 断线时排队的消息（按会话），重连回到该会话后补发。 */
   private queuedSends: QueuedSend[] = [];
-  /** 发送失败的消息原样留一份，重试时连附件一起重发。 */
-  private failedSends: Map<string, FailedSend> = new Map<string, FailedSend>();
+  /** 每次发送请求一个 attempt：失败后可独立重试或丢弃，不落盘、不自动重放。 */
+  private promptAttempts: Map<string, PromptAttempt> = new Map<string, PromptAttempt>();
+  private failureSequence: number = 0;
   /** 还没作答的审批/提问帧，按事件 id 暂存：重连会换新的客户端实例，只有这层活得下来。 */
   private pendingInteractions: Map<string, PendingInteraction> = new Map<string, PendingInteraction>();
   /** 这批待答交互属于哪台主机：换主机就整批作废。 */
@@ -365,6 +386,9 @@ export class AppRuntime {
   private lastDeviceId: string = '';
   /** 会话列表失败后是否已经排过一次自动重试（防抖，别循环）。 */
   private sessionListAutoRetried: boolean = false;
+  /** 队列快照/改队列的版本号：晚到的 session/list 不能覆盖刚改过的队列。 */
+  private queueRevision: number = 0;
+  private queueMutationPending: boolean = false;
   /** 上一次成功拉到的会话列表（按主机记）：抖动时侧栏不要一下清空。 */
   private sessionsSnapshot: HarnessRemoteSession[] = [];
   private sessionsSnapshotHost: string = '';
@@ -2979,10 +3003,27 @@ export class AppRuntime {
         this.upgrader = upgrader;
         // 后台协商，绝不挡连接主链路；失败就当没升级，继续用中继。
         upgrader.promote(preferLan).then((upgraded: boolean) => {
-          if (!upgraded) {
-            logInfo('transport upgrade skipped; staying on relay');
-            this.markUpgradeFailure(deviceId);
+          if (upgraded) {
+            return;
           }
+          logInfo('transport upgrade skipped; staying on relay');
+          if (!preferLan) {
+            this.markUpgradeFailure(deviceId);
+            return;
+          }
+          // Wi-Fi 下第一轮只带了本地候选（为了同局域网时最快）。打不通说明对端
+          // 大概率不在同一个局域网——再取一次 STUN/TURN 配置试 P2P/TURN，
+          // 不然跨网主机就永远卡在中继上（这就是用户说的「老是走中继」）。
+          logInfo('transport upgrade lan-only missed; retry with ice servers');
+          upgrader.promote(false).then((second: boolean) => {
+            if (!second) {
+              logInfo('transport upgrade skipped after ice retry; staying on relay');
+              this.markUpgradeFailure(deviceId);
+            }
+          }).catch(() => {
+            logWarn('transport upgrade failed');
+            this.markUpgradeFailure(deviceId);
+          });
         }).catch(() => {
           logWarn('transport upgrade failed');
           this.markUpgradeFailure(deviceId);
@@ -4121,6 +4162,7 @@ export class AppRuntime {
 
   /** 清空本地偏好（草稿、提示词、收藏、最近访问），不动登录态与凭据。 */
   clearLocalPreferences(): void {
+    this.promptAttempts.clear();
     this.drafts = {};
     this.prompts = [];
     this.favoriteSessions = [];
@@ -4152,18 +4194,28 @@ export class AppRuntime {
     this.retryAction = undefined;
   }
 
-  /** 错误条上要不要显示「重试」（有错误、且有可重跑的动作）。 */
+  /** 错误条上要不要显示「重试」：有错误条看它，没有错误条时还有失败消息也可重试。 */
   canRetry(): boolean {
-    return this.errorMsg.length > 0 && this.retryAction !== undefined;
+    return this.errorMsg.length > 0 ? this.retryAction !== undefined : this.failedPrompts().length > 0;
   }
 
   /** 重试按钮文案；没有可重试动作时返回空串。 */
   retryLabel(): string {
+    if (this.errorMsg.length === 0) {
+      return this.failedPrompts().length > 0 ? t('重试') : '';
+    }
     return this.retryAction === undefined ? '' : this.retryText;
   }
 
   /** 跑一次上次失败的动作；先清掉错误条，别让旧错误压着新结果。 */
   retryLastError(): void {
+    if (this.errorMsg.length === 0) {
+      const rows: FailedPromptRow[] = this.failedPrompts();
+      if (rows.length > 0) {
+        this.retryFailedPrompt(rows[rows.length - 1].key);
+      }
+      return;
+    }
     const action: (() => void) | undefined = this.retryAction;
     if (action === undefined) {
       return;
@@ -5622,8 +5674,6 @@ export class AppRuntime {
     }
     // 补发队列项时沿用入队时的 id（主机按 rpcId 去重）；普通发送仍然每次新生成。
     const requestId: string = requestIdOverride.length > 0 ? requestIdOverride : randomId();
-    // 迟到的成功回执只能清它自己这条会话的重试；切走了就不能把新会话的重试抹掉。
-    const stillCurrent = (): boolean => this.harness === harness && this.currentSessionId === sessionId;
     const item: ChatItem = new ChatItem();
     item.id = `local:${requestId}`;
     item.kind = 'user';
@@ -5642,139 +5692,348 @@ export class AppRuntime {
     if (fileNames.length > 0) {
       item.fileNames = fileNames.slice();
     }
-    const next: ChatItem[] = this.messages.slice();
-    next.push(item);
-    this.messages = next;
     // 以 / 开头且未生成中的单行输入，先按斜杠命令交给主机执行。
     if (images.length === 0 && trimmed.startsWith('/') && !trimmed.includes('\n') && !this.generating) {
+      this.messages = this.messages.concat([item]);
       const handled: boolean = await this.trySlashCommand(harness, sessionId, trimmed);
       if (handled) {
         return;
       }
+      // 主机不认这条命令，按普通消息发送：先撤掉刚才用于显示命令回执的占位行。
+      this.messages = this.messages.filter((row: ChatItem) => row.id !== item.id);
     }
-    const busyAtSend: boolean = this.generating;
-    this.generating = true;
-    this.errorMsg = '';
-    this.notify();
-    try {
-      await harness.sessionPrompt(sessionId, trimmed, requestId,
-        this.steerMode ? 'steer' : 'queue', images, files);
-      // 另一个请求可能已经失败并登记了重试，迟到的成功回执不能清除它。
-      if (!stillCurrent()) {
-        return;
-      }
-      this.clearRetry();
-      if (busyAtSend) {
-        // 主机正在跑上一轮：这条其实排在队里（或插话），得让用户看见状态，
-        // 否则会以为「发出去了却没反应」。
-        this.setSendState(item.id, this.steerMode ? 'turn-steer' : 'turn-queued');
-        LinkLog.write('queue', '回合中发送 mode=' + (this.steerMode ? 'steer' : 'queue')
-          + ' req=' + requestId.slice(0, 8) + ' chars=' + trimmed.length);
-      }
-    } catch (error) {
-      const explained: ErrorExplanation = explainError(errorMessage(error));
-      this.errorMsg = explained.text;
-      this.generating = false;
-      // 气泡留在原地并标成「发送失败」：用户能直接对着这条消息重试，
-      // 也比「消息消失 + 顶部一条横幅」更容易看懂到底哪句没发出去。
-      const payload: FailedSend = new FailedSend();
-      payload.text = trimmed;
-      payload.images = images;
-      payload.files = files;
-      payload.fileNames = fileNames;
-      this.failedSends.set(`local:${requestId}`, payload);
-      const nextFailed: ChatItem[] = this.messages.slice();
-      for (let i = 0; i < nextFailed.length; i++) {
-        if (nextFailed[i].id === `local:${requestId}`) {
-          const copy: ChatItem = cloneItem(nextFailed[i]);
-          copy.sendState = 'failed';
-          copy.rev += 1;
-          nextFailed[i] = copy;
-        }
-      }
-      this.messages = nextFailed;
-      this.clearRetry();
-      this.notify();
-    }
-  }
-
-  /** 在队列里按 requestId 找 itemId；找不到返回空串。 */
-  private async queuedItemId(harness: HarnessAlphaClient, sessionId: string,
-    requestId: string): Promise<string> {
-    if (requestId.length === 0) {
-      return '';
-    }
-    return await harness.findQueuedItemId(sessionId, requestId);
-  }
-
-  /** 撤回一条还在排队的消息（updateQueue action=remove）。 */
-  async withdrawQueuedSend(item: ChatItem): Promise<string> {
-    const harness: HarnessAlphaClient | undefined = this.harness;
-    const sessionId: string = this.currentSessionId;
-    if (harness === undefined || sessionId.length === 0) {
-      throw new Error('还没连上会话');
-    }
-    const itemId: string = await this.queuedItemId(harness, sessionId, item.requestRpcId);
-    if (itemId.length === 0) {
-      throw new Error('这条消息已经不在队列里了（可能已被处理）');
-    }
-    await harness.updateQueue(sessionId, itemId, 'remove');
-    LinkLog.write('queue', '撤回排队项 item=' + itemId.slice(0, 8) + ' req=' + item.requestRpcId.slice(0, 8));
-    this.setSendState(item.id, 'withdrawn');
-    return '已撤回排队中的消息';
-  }
-
-  /** 把一条「排队中」的消息插队进当前回合（updateQueue action=steer）。 */
-  async promoteQueuedSend(item: ChatItem): Promise<string> {
-    const harness: HarnessAlphaClient | undefined = this.harness;
-    const sessionId: string = this.currentSessionId;
-    if (harness === undefined || sessionId.length === 0) {
-      throw new Error('还没连上会话');
-    }
-    const itemId: string = await this.queuedItemId(harness, sessionId, item.requestRpcId);
-    if (itemId.length === 0) {
-      throw new Error('这条消息已经不在队列里了（可能已被处理）');
-    }
-    await harness.updateQueue(sessionId, itemId, 'steer');
-    LinkLog.write('queue', '插队 item=' + itemId.slice(0, 8) + ' req=' + item.requestRpcId.slice(0, 8));
-    this.setSendState(item.id, 'turn-steer');
-    return '已插队到当前回合';
-  }
-
-  /** 改一条消息的发送状态（会重建数组，保证 ForEach 认得出变化）。 */
-  private setSendState(itemId: string, state: string): void {
-    const next: ChatItem[] = this.messages.slice();
-    let changed: boolean = false;
-    for (let i = 0; i < next.length; i++) {
-      if (next[i].id === itemId && next[i].sendState !== state) {
-        const copy: ChatItem = cloneItem(next[i]);
-        copy.sendState = state;
-        copy.rev += 1;
-        next[i] = copy;
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.messages = next;
-      this.notify();
-    }
-  }
-
-  /** 主机把排队/插话的消息吃掉了：按先来后到清掉状态标记。 */
-  private clearQueuedSendState(): void {
-    const next: ChatItem[] = this.messages.slice();
-    let changed: boolean = false;
-    for (let i = 0; i < next.length; i++) {
-      const state: string = next[i].sendState;
-      if (state === 'turn-queued' || state === 'turn-steer') {
-        const copy: ChatItem = cloneItem(next[i]);
-        copy.sendState = '';
-        copy.rev += 1;
-        next[i] = copy;
-        changed = true;
-        // 一次只清一条：主机按顺序消化
+    // 本轮还在跑、又是排队模式：这条只是排进主机队列，尚未送出去。
+    // 判据不能只看本地的 generating：上一轮刚结束时它可能已经回落，而主机那边
+    // 还在收尾。会话自己的 running 才是权威。
+    let sessionRunning: boolean = this.generating;
+    for (const candidate of this.sessions) {
+      if (candidate.sessionId === sessionId && candidate.running) {
+        sessionRunning = true;
         break;
       }
+    }
+    item.queued = !this.steerMode && sessionRunning;
+    await this.submitPrompt(harness, item, images, files, fileNames, this.steerMode ? 'steer' : 'queue');
+  }
+
+  /** 主机回执/队列投影已经确认这条请求：以后不再当作失败可重试。 */
+  private confirmPrompt(sessionId: string, rpcId: string): void {
+    const attempt: PromptAttempt | undefined = this.promptAttempts.get(rpcId);
+    if (attempt && attempt.item.sessionId === sessionId && attempt.harness === this.harness) {
+      this.promptAttempts.delete(rpcId);
+    }
+  }
+
+  private promptConfirmed(item: ChatItem): boolean {
+    // 会话事件或主机队列投影，任一个承认这条 rpcId 就算送达过。
+    return (this.currentSessionId === item.sessionId && this.messages.some((row: ChatItem) =>
+      row.kind === 'user' && row.requestRpcId === item.requestRpcId && row.id !== item.id))
+      || this.sessions.some((session: HarnessRemoteSession) => session.sessionId === item.sessionId
+        && session.queued.some(prompt => prompt.rpcId === item.requestRpcId));
+  }
+
+  private visibleFailures(): PromptAttempt[] {
+    const attempts: PromptAttempt[] = [];
+    if (this.promptAttempts.size === 0 || this.phase !== PHASE_CHAT || this.reconnecting) {
+      return attempts;
+    }
+    this.promptAttempts.forEach((attempt: PromptAttempt) => {
+      if (attempt.failure !== undefined && attempt.harness === this.harness
+        && attempt.item.sessionId === this.currentSessionId) {
+        attempts.push(attempt);
+      }
+    });
+    return attempts;
+  }
+
+  failedPrompts(): FailedPromptRow[] {
+    const rows: FailedPromptRow[] = [];
+    for (const attempt of this.visibleFailures()) {
+      if (attempt.failure !== undefined) {
+        rows.push(attempt.failure);
+      }
+    }
+    return rows;
+  }
+
+  discardFailedPrompt(key: string): void {
+    if (this.takePromptFailure(key) !== undefined) {
+      this.notify();
+    }
+  }
+
+  retryFailedPrompt(key: string): void {
+    const attempt: PromptAttempt | undefined = this.takePromptFailure(key);
+    if (attempt === undefined) {
+      return;
+    }
+    // 失败时这条并不在主机队列里；重试时按当前回合状态重新决定它算不算排队。
+    let sessionRunning: boolean = this.generating;
+    for (const session of this.sessions) {
+      if (session.sessionId === attempt.item.sessionId && session.running) {
+        sessionRunning = true;
+        break;
+      }
+    }
+    attempt.item.queued = attempt.mode !== 'steer' && sessionRunning;
+    attempt.item.queueItemId = '';
+    this.submitPrompt(attempt.harness, attempt.item, attempt.images, attempt.files,
+      attempt.fileNames, attempt.mode);
+  }
+
+  private takePromptFailure(key: string): PromptAttempt | undefined {
+    let found: PromptAttempt | undefined = undefined;
+    for (const attempt of this.visibleFailures()) {
+      if (attempt.failure !== undefined && attempt.failure.key === key) {
+        found = attempt;
+        break;
+      }
+    }
+    // 先消费再发送：连点两次不会把同一条失败按新的失败 key 再提交一次。
+    if (found !== undefined) {
+      this.promptAttempts.delete(found.item.requestRpcId);
+    }
+    return found;
+  }
+
+  private async submitPrompt(harness: HarnessAlphaClient, item: ChatItem, images: PromptImagePart[],
+    files: PromptFilePart[], fileNames: string[], mode: string): Promise<void> {
+    const owner = (): boolean => this.harness === harness;
+    const current = (): boolean => owner() && this.currentSessionId === item.sessionId;
+    if (!current() || this.phase !== PHASE_CHAT || this.reconnecting || this.promptConfirmed(item)) {
+      return;
+    }
+    const attempt: PromptAttempt = {
+      harness: harness,
+      sessionId: item.sessionId,
+      item: item,
+      images: images,
+      files: files,
+      fileNames: fileNames,
+      mode: mode
+    };
+    this.promptAttempts.set(item.requestRpcId, attempt);
+    this.messages = this.messages.concat([item]);
+    this.generating = true;
+    this.errorMsg = '';
+    this.clearRetry();
+    this.notify();
+    try {
+      await harness.sessionPrompt(item.sessionId, item.text, item.requestRpcId, mode, images, files);
+      if (this.promptAttempts.get(item.requestRpcId) === attempt) {
+        this.promptAttempts.delete(item.requestRpcId);
+      }
+      if (current()) {
+        this.refreshSessionsSoon();
+      }
+    } catch (error) {
+      // 队列快照或 user/message 可能已经确认过这条 rpcId，别把已送达的请求再报成失败。
+      if (this.promptAttempts.get(item.requestRpcId) !== attempt) {
+        return;
+      }
+      this.promptAttempts.delete(item.requestRpcId);
+      if (!owner() || this.promptConfirmed(item)) {
+        return;
+      }
+      const row: FailedPromptRow = new FailedPromptRow();
+      row.key = item.requestRpcId + ':' + (++this.failureSequence);
+      row.text = item.text;
+      row.imageCount = images.length;
+      const explained: ErrorExplanation = explainError(errorMessage(error));
+      row.error = explained.text.length > 0 ? explained.text : t('发送失败');
+      attempt.failure = row;
+      this.promptAttempts.set(item.requestRpcId, attempt);
+      if (!current()) {
+        return;
+      }
+      this.generating = false;
+      this.messages = this.messages.filter((saved: ChatItem) => saved.id !== item.id);
+      this.notify();
+    }
+  }
+
+  /**
+   * 当前会话的排队消息。主机的 `inbox` 投影是权威来源；本地刚排进去、主机还没
+   * 采纳的那几条按 rpcId 补上，否则点完发送要等一次投影刷新才看得到。
+   */
+  queuedPrompts(): ChatItem[] {
+    const out: ChatItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    const settled: Set<string> = new Set<string>();
+    for (const row of this.messages) {
+      if (row.kind === 'user' && !row.id.startsWith('local:') && row.requestRpcId.length > 0) {
+        settled.add(row.requestRpcId);
+      }
+    }
+    let session: HarnessRemoteSession | undefined = undefined;
+    for (const candidate of this.sessions) {
+      if (candidate.sessionId === this.currentSessionId) {
+        session = candidate;
+        break;
+      }
+    }
+    if (session !== undefined) {
+      for (const prompt of session.queued) {
+        if (settled.has(prompt.rpcId)) {
+          continue;
+        }
+        if (prompt.rpcId.length > 0) {
+          seen.add(prompt.rpcId);
+        }
+        const item: ChatItem = new ChatItem();
+        item.queueItemId = prompt.id;
+        item.id = prompt.id.length > 0 ? prompt.id : 'queued:' + prompt.rpcId;
+        item.kind = 'user';
+        item.role = 'user';
+        item.text = prompt.preview;
+        item.requestRpcId = prompt.rpcId;
+        item.sessionId = this.currentSessionId;
+        item.queued = true;
+        out.push(item);
+      }
+    }
+    for (const item of this.messages) {
+      if (item.queued && (item.requestRpcId.length === 0 || !seen.has(item.requestRpcId))) {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  /** 把一条排队消息插队、立刻发出去。 */
+  async steerQueued(item: ChatItem): Promise<void> {
+    await this.updateQueued(item, 'steer');
+  }
+
+  /** 把一条排队消息从队列里撤掉。 */
+  async removeQueued(item: ChatItem): Promise<void> {
+    await this.updateQueued(item, 'remove');
+  }
+
+  private async updateQueued(item: ChatItem, kind: string): Promise<void> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const sessionId: string = this.currentSessionId;
+    const itemId: string = item.queueItemId;
+    if (harness === undefined || sessionId.length === 0 || sessionId !== item.sessionId
+      || itemId.length === 0 || this.reconnecting || this.queueMutationPending) {
+      return;
+    }
+    const session = this.sessions.find((entry: HarnessRemoteSession) => entry.sessionId === sessionId);
+    if (session === undefined || !session.queued.some(prompt => prompt.id === itemId)) {
+      return;
+    }
+    this.queueMutationPending = true;
+    try {
+      await harness.updateQueue(sessionId, itemId, kind);
+    } catch (error) {
+      if (this.harness === harness && this.currentSessionId === sessionId) {
+        this.errorMsg = kind === 'steer' ? t('插队失败') : t('移出队列失败');
+        this.refreshSessionsSoon();
+        this.notify();
+      }
+      return;
+    } finally {
+      this.queueMutationPending = false;
+    }
+    if (this.harness !== harness) {
+      return;
+    }
+    this.queueRevision += 1;
+    for (const current of this.sessions) {
+      if (current.sessionId === sessionId) {
+        current.queued = current.queued.filter(prompt => prompt.id !== itemId);
+      }
+    }
+    this.refreshSessionsSoon();
+    if (this.currentSessionId !== sessionId) {
+      return;
+    }
+    const next: ChatItem[] = [];
+    for (const current of this.messages) {
+      const sameRow: boolean = current.queued && current.id.startsWith('local:')
+        && item.requestRpcId.length > 0 && current.requestRpcId === item.requestRpcId;
+      if (!sameRow) {
+        next.push(current);
+        continue;
+      }
+      // 插队后这条会作为正常消息发出去，撤掉排队标记；移出则整条丢弃。
+      if (kind === 'steer') {
+        const updated: ChatItem = cloneItem(current);
+        updated.queued = false;
+        updated.queueItemId = '';
+        updated.rev += 1;
+        next.push(updated);
+      }
+    }
+    this.messages = next;
+    this.notify();
+  }
+
+  /**
+   * 用主机的队列投影纠正本地乐观行。
+   *
+   * `item.queued` 发出去那一刻按「本轮在不在跑」算，在别人的轮次上并不可靠：
+   * 桌面上先开跑的任务，手机这边的 `running` 可能还没收到。主机 `inbox.next-turn`
+   * 才是「是否还在队列里」的权威，每次拿到会话列表就按 rpcId 对一次账。
+   */
+  private reconcileQueuedWithInbox(): void {
+    if (this.promptAttempts.size > 0) {
+      for (const session of this.sessions) {
+        for (const prompt of session.queued) {
+          this.confirmPrompt(session.sessionId, prompt.rpcId);
+        }
+      }
+    }
+    if (this.messages.length === 0) {
+      return;
+    }
+    const occurrences: Map<string, string> = new Map<string, string>();
+    let queuedIds: Set<string> | undefined = undefined;
+    for (const session of this.sessions) {
+      if (session.sessionId !== this.currentSessionId) {
+        continue;
+      }
+      if (!session.hasQueueSnapshot) {
+        return;
+      }
+      queuedIds = new Set<string>();
+      for (const prompt of session.queued) {
+        if (prompt.rpcId.length > 0) {
+          queuedIds.add(prompt.rpcId);
+          occurrences.set(prompt.rpcId, prompt.id);
+        }
+      }
+      break;
+    }
+    // 拿不到这台会话的投影就不动：没有依据的「清标记」会让消息在排队条和
+    // 内容区之间来回跳。
+    if (queuedIds === undefined) {
+      return;
+    }
+    let changed: boolean = false;
+    const next: ChatItem[] = [];
+    for (const item of this.messages) {
+      if (item.kind !== 'user' || !item.id.startsWith('local:') || item.requestRpcId.length === 0) {
+        next.push(item);
+        continue;
+      }
+      // 已经采纳过的队列项消失即丢弃乐观行。若主机已执行，user/message 会补回正式消息。
+      const occurrence: string = occurrences.get(item.requestRpcId) ?? '';
+      if (item.queueItemId.length > 0 && !queuedIds.has(item.requestRpcId)) {
+        changed = true;
+        continue;
+      }
+      const target: boolean = keepQueuedUnlessHostSaysIn(queuedIds, item.requestRpcId, item.queued);
+      if (target === item.queued && item.queueItemId === occurrence) {
+        next.push(item);
+        continue;
+      }
+      const updated: ChatItem = cloneItem(item);
+      updated.queued = target;
+      updated.queueItemId = occurrence;
+      updated.rev += 1;
+      next.push(updated);
+      changed = true;
     }
     if (changed) {
       this.messages = next;
@@ -5860,28 +6119,6 @@ export class AppRuntime {
       await this.sendPrompt(item.text, item.images, item.files, item.fileNames, item.requestId);
     }
     this.notify();
-  }
-
-  /** 点「重试」：把这条失败消息撤掉，按原样（含图片与附件）重发一次，避免留下两条。 */
-  async retrySend(item: ChatItem): Promise<void> {
-    const payload: FailedSend | undefined = this.failedSends.get(item.id);
-    if (payload === undefined) {
-      this.setRetry('重新发送', () => {
-        this.sendPrompt(item.text);
-      });
-      this.notify();
-      return;
-    }
-    this.failedSends.delete(item.id);
-    const kept: ChatItem[] = [];
-    for (const row of this.messages) {
-      if (row.id !== item.id) {
-        kept.push(row);
-      }
-    }
-    this.messages = kept;
-    this.notify();
-    await this.sendPrompt(payload.text, payload.images, payload.files, payload.fileNames);
   }
 
   /** 下一个 tick 再补水，避免每个事件都触发一轮 RPC。 */
@@ -6317,10 +6554,13 @@ export class AppRuntime {
       return;
     }
     try {
+      const revision: number = ++this.queueRevision;
       const sessions: HarnessRemoteSession[] = await harness.sessionList(12000);
-      if (this.harness === harness && this.phase === PHASE_CHAT) {
+      if (this.harness === harness && this.phase === PHASE_CHAT && revision === this.queueRevision) {
         this.sessions = sortSessions(sessions);
         this.rememberSessions(this.sessions);
+        // 每次拿到会话列表就顺手对一次排队账：主机的 inbox 才是权威。
+        this.reconcileQueuedWithInbox();
         this.notify();
       }
     } catch (error) {
@@ -6833,6 +7073,7 @@ export class AppRuntime {
       this.lastListError = undefined;
       this.setBusy(false);
       this.sessionsLoadFailed = false;
+      this.reconcileQueuedWithInbox();
       this.notify();
       if (earlyResume !== undefined) {
         // 已经在原会话里了，不再按更新时间另挑一个（那会把用户切到别的会话）
@@ -6910,6 +7151,7 @@ export class AppRuntime {
       this.rememberSessions(this.sessions);
       this.persistSessionSnapshot(this.sessions);
       this.setBusy(false);
+      this.reconcileQueuedWithInbox();
       if (auto) {
         // 抖一下自己好了：明确告诉用户「抖过、已恢复」，方便判断链路质量
         NetTrace.listAutoRecovered();
@@ -7110,6 +7352,8 @@ export class AppRuntime {
     this.attachmentCache = new Map<string, string>();
     this.messages = [];
     this.generating = false;
+    // 连接没了，失败消息保留的原始请求也一起失效，别把上一台主机的失败重试到这里。
+    this.promptAttempts.clear();
     this.resetAgentTeamState();
     if (harness !== undefined) {
       const closing: Promise<void> = harness.close(false);
@@ -7333,6 +7577,8 @@ export class AppRuntime {
       // 直接判死比等看门狗快得多（看门狗要 90 秒才认定）。
       // 注意别把「无网络 → Wi-Fi」这种「重新出现」当成切换：那不是换承载，是刚恢复。
       if (isRealBearer(previous) && isRealBearer(nextLabel) && previous !== nextLabel) {
+        // 换承载后网络路径变了：之前「升级失败」的冷却记录作废，下次连接重新试直连。
+        this.upgradeFailedAt.clear();
         if (this.phase === PHASE_CHAT) {
           this.markLinkSuspect('网络从 ' + previous + ' 切到 ' + nextLabel);
         } else if (this.phase === PHASE_CONNECTING) {
@@ -8883,8 +9129,17 @@ export class AppRuntime {
     }
     this.messages = applySessionEvent(this.messages, event);
     if (event.type === 'user/message') {
-      // 主机确认收到了一条用户消息：把「排队中/已插话」的标记清掉
-      this.clearQueuedSendState();
+      // 主机确认收到了一条用户消息：这条 rpcId 对应的失败尝试和队列项都该结算了。
+      const data: Record<string, Object> = asRecord(event.data) ?? {};
+      const rpcId: string = messageRequestRpcId(data);
+      if (rpcId.length > 0) {
+        this.confirmPrompt(this.currentSessionId, rpcId);
+        for (const session of this.sessions) {
+          if (session.sessionId === this.currentSessionId) {
+            session.queued = session.queued.filter(prompt => prompt.rpcId !== rpcId);
+          }
+        }
+      }
     }
     if (event.type === 'user/message' || event.type === 'turn/end') {
       this.scheduleImageHydration();
@@ -9459,6 +9714,12 @@ function addUserMessage(items: ChatItem[], data: Record<string, Object>, time: n
         settled.id = id;
         settled.text = text;
         settled.requestRpcId = rpcId;
+        // 主机已经正式收到：排队标记与临时发送状态都该落下，否则这条会继续藏在队列条里。
+        settled.queued = false;
+        settled.queueItemId = '';
+        if (settled.sendState === 'turn-queued' || settled.sendState === 'turn-steer') {
+          settled.sendState = '';
+        }
         if (attachmentIds.length > 0) {
           settled.imageAttachmentIds = attachmentIds;
           settled.imageRefs = attachmentRefs;
@@ -9493,6 +9754,11 @@ function addUserMessage(items: ChatItem[], data: Record<string, Object>, time: n
       }
       const settled: ChatItem = cloneItem(candidate);
       settled.id = id;
+      settled.queued = false;
+      settled.queueItemId = '';
+      if (settled.sendState === 'turn-queued' || settled.sendState === 'turn-steer') {
+        settled.sendState = '';
+      }
       if (attachmentIds.length > 0) {
         settled.imageAttachmentIds = attachmentIds;
         settled.imageRefs = attachmentRefs;

@@ -74,6 +74,12 @@ function buildEnglish(): Map<string, string> {
   map.set('连接', 'Connect');
   map.set('改名', 'Rename');
   map.set('重试', 'Retry');
+  map.set('丢弃', 'Discard');
+  map.set('移出', 'Remove');
+  map.set('移出队列', 'Remove from queue');
+  map.set('等待执行', 'Waiting to run');
+  map.set('插队失败', 'Failed to steer');
+  map.set('移出队列失败', 'Failed to remove from queue');
   map.set('这个类型暂不支持预览，请到电脑上打开', 'This file type cannot be previewed here; open it on the computer');
   map.set('图片预览失败：', 'Could not preview the image: ');
   map.set('PDF 渲染器仍占用上一份文档（已尝试释放），请关掉预览重新打开',

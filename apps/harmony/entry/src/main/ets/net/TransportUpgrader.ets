@@ -586,6 +586,10 @@ export class TransportUpgrader {
       }
       this.rtc.closeAll();
       const reason: string = error instanceof Error ? error.name : 'Error';
+      // 失败原因只留 error.name 时永远只知道「Error」：把消息也记一行，方便分清是
+      // 桥没就绪、offer 超时、Host 拒绝还是 ICE 不通（不记 SDP / 候选地址）。
+      const detail: string = error instanceof Error ? error.message : 'Error';
+      logWarn('[upgrade] attempt failed: ' + detail.substring(0, 120));
       this.emitTelemetry(attemptId, fromMode, startedAt, this.closed ? 'aborted' : 'failed', '', reason);
       return false;
     } finally {

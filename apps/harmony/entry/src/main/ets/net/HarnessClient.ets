@@ -10,6 +10,7 @@ import { parsePluginSettings } from './PluginSettings';
 import { NetTrace } from '../util/NetTrace';
 import { LinkLog } from '../services/LinkLog';
 import { t } from '../services/I18n';
+import { parseQueuedPrompts, QueuedPrompt } from '../util/QueuedPrompts';
 
 /** 工作区 Git 改动的一项（`workspace.git.status`）。 */
 export class WorkspaceGitFile {
@@ -135,6 +136,10 @@ export class HarnessRemoteSession {
   sessionId: string = '';
   updatedAt: number = 0;
   running: boolean = false;
+  /** 正在排队、等本轮结束后才发出去的消息（Host `inbox.next-turn` 投影）。 */
+  queued: QueuedPrompt[] = [];
+  /** 这次列表行是否带回了可信的 inbox.next-turn 快照；没有就不能据此清本地排队标记。 */
+  hasQueueSnapshot: boolean = false;
   blank: boolean = false;
   title: string = '';
   cwd: string = '';
@@ -2111,6 +2116,8 @@ function normalizeSession(value: Object): HarnessRemoteSession | undefined {
   const projections: Record<string, Object> | undefined = asRecord(root['projections']);
   const values: Record<string, Object> | undefined = projections !== undefined
     ? asRecord(projections['values']) : undefined;
+  session.queued = parseQueuedPrompts(values);
+  session.hasQueueSnapshot = asArray(asRecord(values?.['inbox'])?.['next-turn']) !== undefined;
   if (session.title.length === 0 && values !== undefined) {
     // Hosts surface the display title through the whitelisted projection values
     // (`title`, `sessionTitle`, `conversationTitle`) rather than the row top level.

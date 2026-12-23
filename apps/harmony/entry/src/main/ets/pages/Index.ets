@@ -51,6 +51,30 @@ import { util } from '@kit.ArkTS';
 import BuildProfile from 'BuildProfile';
 
 
+/**
+ * 会话列表顶部「会话 | Bot」分段选项卡。
+ * 单独抽成组件：@Builder 的值传参会沿用第一次渲染时的参数，切换分段后选中态不重绘；
+ * 用 @Prop selected 让选中项的文字/底色/无障碍文案跟着状态刷新（对齐上游 WorkspaceTab 的做法）。
+ */
+@Component
+struct SessionsSegmentTab {
+  @Prop palette: Palette = lightPalette();
+  @Prop label: string = '';
+  @Prop selected: boolean = false;
+  action: () => void = () => {};
+
+  build() {
+    Text(this.label)
+      .fontSize(13)
+      .fontColor(this.selected ? '#04121A' : this.palette.text2)
+      .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+      .backgroundColor(this.selected ? this.palette.info : this.palette.chip)
+      .borderRadius(15)
+      .accessibilityText(this.label)
+      .onClick(this.action)
+  }
+}
+
 /** 这台设备是手机吗（决定回车是发送还是换行、要不要申请后台胶囊）。 */
 function isPhoneDevice(): boolean {
   try {
@@ -3268,6 +3292,21 @@ struct Index {
     return session.cwd.length > 0 ? cwdTail(session.cwd) : this.tr('未分组');
   }
 
+  /**
+   * 会话列表 ForEach 的渲染键。ArkUI 对相同键会复用旧列表项（闭包里仍是旧的 Session / 旧的组头），
+   * 工作区快照晚到、工作区改名或折叠状态变化后，对应行必须重建，否则组头和成员会一直显示旧值。
+   */
+  private sessionListRenderKey(session: HarnessRemoteSession): string {
+    const label: string = this.workspaceGroupLabel(session);
+    return session.sessionId + '#' + this.languageMode + '#'
+      + label + '#' + session.cwd + '#' + session.title + '#'
+      + session.updatedAt + '#' + (session.running ? '1' : '0') + '#' + session.turns + '#'
+      + this.runtime.pendingConfirmationCount(session.sessionId) + '#'
+      + (this.isArchivedSession(session.sessionId) ? '1' : '0') + '#'
+      + (this.isPinnedSession(session.sessionId) ? '1' : '0') + '#'
+      + (this.collapsedWorkspaces.includes(label) ? '1' : '0');
+  }
+
   /** 同一工作区被折叠时，只留第一行当「组头」。 */
   private isWorkspaceCollapsed(session: HarnessRemoteSession): boolean {
     return this.collapsedWorkspaces.includes(this.workspaceGroupLabel(session));
@@ -3584,6 +3623,16 @@ struct Index {
 
   private reasoningOpen(item: ChatItem): boolean {
     return this.expandedReasoning.includes(item.id);
+  }
+
+  /** 还在等正文时，思考过程算「思考中」。 */
+  private reasoningActive(item: ChatItem): boolean {
+    return item.streaming && item.text.length === 0;
+  }
+
+  /** 折叠时的一行预览：压掉换行和多余空白。 */
+  private reasoningPreview(text: string): string {
+    return text.replace(/\s+/g, ' ').trim();
   }
 
   private toggleReasoning(item: ChatItem): void {
@@ -8147,25 +8196,23 @@ struct Index {
   @Builder
   SessionsSegmentBar() {
     Row({ space: 8 }) {
-      Text(this.tr('会话'))
-        .fontSize(13)
-        .fontColor(this.sessionsSegment === 'sessions' ? '#04121A' : this.pal().text2)
-        .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-        .backgroundColor(this.sessionsSegment === 'sessions' ? this.pal().info : this.pal().chip)
-        .borderRadius(15)
-        .onClick(() => {
+      SessionsSegmentTab({
+        palette: this.pal(),
+        label: this.tr('会话'),
+        selected: this.sessionsSegment === 'sessions',
+        action: () => {
           this.sessionsSegment = 'sessions';
-        })
-      Text(this.tr('Bot'))
-        .fontSize(13)
-        .fontColor(this.sessionsSegment === 'bot' ? '#04121A' : this.pal().text2)
-        .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-        .backgroundColor(this.sessionsSegment === 'bot' ? this.pal().info : this.pal().chip)
-        .borderRadius(15)
-        .onClick(() => {
+        }
+      })
+      SessionsSegmentTab({
+        palette: this.pal(),
+        label: 'Bot',
+        selected: this.sessionsSegment === 'bot',
+        action: () => {
           this.sessionsSegment = 'bot';
           this.ensureSegmentBots();
-        })
+        }
+      })
       Blank()
     }
     .width('100%')
@@ -8481,7 +8528,9 @@ struct Index {
                     ]
                   });
                 }))
-            }, (workspace: HarnessWorkspace) => `${workspace.workspaceId}#${this.languageMode}`)
+            }, (workspace: HarnessWorkspace) =>
+              `${workspace.workspaceId}#${this.languageMode}#${workspace.title}#${workspace.path}#`
+              + `${this.selectedWorkspaceId === workspace.workspaceId ? '1' : '0'}`)
           }
           .padding({ left: 16, right: 16 })
         }
@@ -8551,7 +8600,7 @@ struct Index {
                 .onClick(() => {
                   this.workspaceFilter = this.workspaceFilter === cwd ? '' : cwd;
                 })
-            }, (cwd: string) => 'ws-' + cwd)
+            }, (cwd: string) => 'ws-' + cwd + '#' + (this.workspaceFilter === cwd ? '1' : '0'))
           }
           .padding({ left: 16, right: 16, bottom: 6 })
         }
@@ -8738,8 +8787,7 @@ struct Index {
             .width('100%')
             .alignItems(HorizontalAlign.Start)
           }
-        }, (session: HarnessRemoteSession) =>
-          `${session.sessionId}#${this.languageMode}#${this.runtime.pendingConfirmationCount(session.sessionId)}`)
+        }, (session: HarnessRemoteSession) => this.sessionListRenderKey(session))
       }
       .layoutWeight(1)
       .width('100%')
@@ -11418,13 +11466,16 @@ struct Index {
           if (item.reasoning.length > 0) {
             Column({ space: 3 }) {
               Row({ space: 6 }) {
-                Text(this.tr('思考'))
+                Text(this.tr(this.reasoningActive(item) ? '思考中' : '思考'))
                   .fontSize(this.fs(10))
                   .fontColor(this.pal().text3)
                 Text(this.reasoningOpen(item) ? this.tr('收起') : this.tr('展开'))
                   .fontSize(this.fs(10))
                   .fontColor('#22D3EE')
               }
+              .width('100%')
+              .accessibilityText(this.reasoningOpen(item)
+                ? this.tr('收起思考过程') : this.tr('展开思考过程'))
               .onClick(() => {
                 this.toggleReasoning(item);
               })
@@ -11456,13 +11507,22 @@ struct Index {
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Start)
-              } else {
+              } else if (this.reasoningOpen(item)) {
                 Text(item.reasoning)
                   .fontSize(this.fs(12))
                   .fontColor(this.pal().text2)
-                  .maxLines(this.reasoningOpen(item) ? 400 : 2)
+                  .maxLines(400)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .textAlign(TextAlign.Start)
+              } else {
+                // 默认折叠：只留一行预览，点「展开」才看全文（外观沿用宽屏透明底 + 左侧色条）。
+                Text(this.reasoningPreview(item.reasoning))
+                  .fontSize(this.fs(11))
+                  .fontColor(this.pal().text3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .textAlign(TextAlign.Start)
+                  .width('100%')
               }
             }
             .width('100%')
@@ -14624,13 +14684,30 @@ struct Index {
       promptAction.showToast({ message: this.tr('正在发送上一条，稍等一下') });
       return;
     }
-    this.botInput = '';
-    this.botPendingImages = [];
+    const targetId: string = this.runtime.botTargetId;
     this.markSendJustNow();
     // 主动发消息恢复贴底，再走统一判定（不再直接 scrollEdge 绕过 botStickToBottom）
     this.botStickToBottom = true;
-    this.runtime.sendBotMessage(text, images).then(() => {
+    // 主机确认接收前不清空输入：未确认时保留草稿和待发图片，避免用户以为丢了；
+    // 只有确认接收、且输入没被用户改过，才清掉提交时那一份。
+    this.runtime.sendBotMessage(text, images).then((confirmed: boolean) => {
       this.scheduleBotScrollToEnd();
+      if (!confirmed) {
+        return;
+      }
+      if (targetId !== this.runtime.botTargetId) {
+        // 已经切到别的 Bot：把旧目标暂存的那份草稿也清掉，别切回来又冒出来
+        if (this.botDrafts[targetId] === text) {
+          this.botDrafts[targetId] = '';
+        }
+        return;
+      }
+      if (this.botInput.trim() === text) {
+        this.botInput = '';
+      }
+      if (this.botPendingImages === images) {
+        this.botPendingImages = [];
+      }
     }).catch((error: Error) => {
       promptAction.showToast({ message: this.tr('发送失败：') + error.message });
     });
@@ -15678,7 +15755,9 @@ struct Index {
                 .onClick(() => {
                   this.startNewSession(ws.workspaceId);
                 })
-              }, (ws: HarnessWorkspace) => `${ws.workspaceId}#${this.languageMode}`)
+              }, (ws: HarnessWorkspace) =>
+                `${ws.workspaceId}#${this.languageMode}#${ws.title}#${ws.path}#`
+                + `${this.selectedWorkspaceId === ws.workspaceId ? '1' : '0'}`)
             }
             .width('100%')
           }

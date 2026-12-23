@@ -272,7 +272,8 @@ export class AppRuntime {
   transportLabel: string = '';
   /** 当前链路是否「慢」（中继）：决定加载预算与首屏快照条数。 */
   private slowLink: boolean = false;
-  /** 历史图片字节缓存：attachmentId -> base64（'' 表示取失败，别反复打主机）。 */
+  /** 只缓存当前会话向主机读取的附件。空值代表读取中或已失败，避免重复请求。 */
+  private attachmentScope: string = '';
   private attachmentCache: Map<string, string> = new Map<string, string>();
   /** 断线时排队的消息（按会话），重连回到该会话后补发。 */
   private queuedSends: QueuedSend[] = [];
@@ -287,8 +288,6 @@ export class AppRuntime {
    * 不去重的话后台每重连一次就再响一遍铃声。
    */
   private notifiedInteractions: Set<string> = new Set<string>();
-  /** 已经尝试补过的附件，避免 hydrate 死循环。 */
-  private fetchedAttachments: Map<string, string> = new Map<string, string>();
   /** 历史图片补水已排程（历史是异步帧回来的，不能在 openSession 里只跑一次）。 */
   private imageHydrateScheduled: boolean = false;
   /**
@@ -1481,14 +1480,18 @@ export class AppRuntime {
     }
   }
 
-  /** 发一条消息（图片/文件都先 stage 再发）。 */
-  async sendBotMessage(text: string, images: PickedImage[], files: PickedFile[] = []): Promise<void> {
+  /**
+   * 发一条消息（图片/文件都先 stage 再发）。
+   * 返回 true 仅表示主机已接收、界面可以清空提交时的草稿；返回 false 时要保留输入框内容，
+   * 让用户能确认后手动重发（不能凭超时/报错猜消息没发出去，也不能自动重发）。
+   */
+  async sendBotMessage(text: string, images: PickedImage[], files: PickedFile[] = []): Promise<boolean> {
     const api: BotApi | undefined = this.botClient();
     if (api === undefined || this.botTargetSession.length === 0) {
       throw new Error('会话还没准备好');
     }
     if (this.botSending) {
-      return;
+      return false;
     }
     this.botSending = true;
     this.botError = '';
@@ -1545,6 +1548,7 @@ export class AppRuntime {
       this.notify();
       await this.loadBotPageAfterSend(localRow.id);
       this.clearBotFailure();
+      return true;
     } catch (error) {
       // 主机接收之前的失败才撤回本地行；send 成功后的补拉失败只是「读取失败」，
       // 撤回反而会让用户以为消息没发出去。
@@ -1557,6 +1561,8 @@ export class AppRuntime {
       this.botError = errorMessage(error);
       this.recordBotFailure(sendAccepted ? 'load' : 'send', text);
       LinkLog.write('bot', (sendAccepted ? '发送后读取失败 ' : '发送失败 ') + this.botError);
+      // 主机已接收时草稿可以清（只是补拉回显失败）；只有发送本身失败才保留草稿。
+      return sendAccepted;
     } finally {
       this.botSending = false;
       this.notify();
@@ -2852,6 +2858,11 @@ export class AppRuntime {
         this.pendingRelay = relay;
       }
       const secure: SecureTransport = new SecureTransport(relay, identity, host, pinnedHostKey);
+      // relay-first 时 Noise 握手也在中继上跑：中继只有十几 KB/s，握手帧可能排队，
+      // 15 秒预算偏紧（手机切网时实测 15 秒超时）。放宽到 30 秒，与建连看门狗一致。
+      if (plan !== undefined && plan.relayFirst) {
+        secure.handshakeTimeoutMs = 30000;
+      }
       // 通道所有权交给 SecureTransport → Core，之后由 teardownConnection 关
       if (!this.isCurrentConnectAttempt(attempt)) {
         relay.close();
@@ -3088,21 +3099,22 @@ export class AppRuntime {
       this.reconnecting = false;
       this.phase = PHASE_CHAT;
       this.notify();
+      // 工作区快照一到，侧栏才能把会话分对组；别再多等 4 秒才发起请求。
+      // 与会话列表并行拉，结果晚到期间的分组差异由侧栏 ForEach 的渲染键重建。
+      this.loadWorkspaces().catch(() => undefined);
       await this.loadSessionsAfterConnect();
       if (!this.isCurrentConnectAttempt(attempt) || this.harness !== harness) {
         return;
       }
-      // 工作区快照实测要 6.4 秒，且与会话列表/首帧抢同一条中继：挪到首屏之后再做，
-      // 抽屉打开时也会各自再拉一次，用户几乎察觉不到。
-      setTimeout(() => {
-        if (this.phase === PHASE_CHAT) {
-          this.loadWorkspaces().catch(() => undefined);
-          if (slowAtConnect) {
+      // 慢链路下的 Bot 自检 / 精简历史仍然要避开首屏：挪到首屏之后再做。
+      if (slowAtConnect) {
+        setTimeout(() => {
+          if (this.phase === PHASE_CHAT) {
             this.probeBotTeam();
             this.applyCompactHistory().catch(() => undefined);
           }
-        }
-      }, 4000);
+        }, 4000);
+      }
       return;
     } catch (error) {
       if (!this.isCurrentConnectAttempt(attempt)) {
@@ -4291,6 +4303,22 @@ export class AppRuntime {
     this.notify();
   }
 
+  /** 子会话要先登记父会话：主机只接受 durable parent 寻址，否则 session/follow 会直接报错。 */
+  private rememberSessionParentFor(harness: HarnessAlphaClient, sessionId: string): void {
+    for (const session of this.sessions) {
+      if (session.sessionId === sessionId) {
+        harness.rememberSessionParent(sessionId,
+          session.origin === 'subagent' ? session.parentSessionId : '');
+        break;
+      }
+    }
+  }
+
+  /** 是不是某个父会话派生的子会话。 */
+  private isSubagentSession(session: HarnessRemoteSession): boolean {
+    return session.origin === 'subagent' || session.parentSessionId.length > 0;
+  }
+
   async openSession(sessionId: string): Promise<void> {
     if (this.phase !== PHASE_CHAT || sessionId === this.currentSessionId) {
       return;
@@ -4302,15 +4330,7 @@ export class AppRuntime {
     this.setBusy(true);
     this.errorMsg = '';
     this.notify();
-    // 子会话（origin === 'subagent'）必须先登记父会话：主机只接受 durable parent 寻址，
-    // 否则 session/follow 直接报「subagent Sessions require their durable parent address」
-    for (const session of this.sessions) {
-      if (session.sessionId === sessionId) {
-        harness.rememberSessionParent(sessionId,
-          session.origin === 'subagent' ? session.parentSessionId : '');
-        break;
-      }
-    }
+    this.rememberSessionParentFor(harness, sessionId);
     try {
       let title: string = '';
       for (const session of this.sessions) {
@@ -4585,9 +4605,15 @@ export class AppRuntime {
     if (harness === undefined) {
       return;
     }
+    const host: string = this.lastDeviceId;
     try {
       const snapshot: HarnessWorkspaceSnapshot = await harness.workspaceList();
+      // 晚到的响应可能来自已经切走/重连前的主机：既不覆盖当前列表，也不写进新主机的快照。
+      if (this.harness !== harness || this.lastDeviceId !== host) {
+        return;
+      }
       this.workspaces = snapshot.items;
+      this.persistWorkspaceSnapshot(host, snapshot.items);
       this.archivedSessionIds = snapshot.archivedSessionIds;
       this.pinnedSessionIds = snapshot.pinnedSessionIds;
       this.notify();
@@ -5464,15 +5490,25 @@ export class AppRuntime {
     }
   }
 
+  /** 取当前会话的附件缓存；换会话时整批丢弃，避免把 A 会话的图片挂到 B 会话。 */
+  private sessionAttachments(): Map<string, string> {
+    const key: string = this.currentSessionId;
+    if (this.attachmentScope !== key) {
+      this.attachmentScope = key;
+      this.attachmentCache = new Map<string, string>();
+    }
+    return this.attachmentCache;
+  }
+
   /**
    * 取某张历史图片的字节（base64）；没拉到时返回空串。
    *
    * 之前是把字节塞进 ChatItem，一旦会话重新折叠历史（openSession / follow 快照）
    * 就被冲掉，界面上只剩一条空消息。改成「消息只记 attachmentId，渲染时查缓存」。
+   * 缓存按会话隔离，图片回填也只会写当前会话。
    */
   imageFor(attachmentId: string): string {
-    const cached: string | undefined = this.attachmentCache.get(attachmentId);
-    return cached !== undefined ? cached : '';
+    return this.sessionAttachments().get(attachmentId) ?? '';
   }
 
   /** 读一次 `/permission`（不带参数）：回执带当前值与可选项，用来把面板铺对。 */
@@ -5586,6 +5622,8 @@ export class AppRuntime {
     }
     // 补发队列项时沿用入队时的 id（主机按 rpcId 去重）；普通发送仍然每次新生成。
     const requestId: string = requestIdOverride.length > 0 ? requestIdOverride : randomId();
+    // 迟到的成功回执只能清它自己这条会话的重试；切走了就不能把新会话的重试抹掉。
+    const stillCurrent = (): boolean => this.harness === harness && this.currentSessionId === sessionId;
     const item: ChatItem = new ChatItem();
     item.id = `local:${requestId}`;
     item.kind = 'user';
@@ -5621,6 +5659,10 @@ export class AppRuntime {
     try {
       await harness.sessionPrompt(sessionId, trimmed, requestId,
         this.steerMode ? 'steer' : 'queue', images, files);
+      // 另一个请求可能已经失败并登记了重试，迟到的成功回执不能清除它。
+      if (!stillCurrent()) {
+        return;
+      }
       this.clearRetry();
       if (busyAtSend) {
         // 主机正在跑上一轮：这条其实排在队里（或插话），得让用户看见状态，
@@ -5847,13 +5889,14 @@ export class AppRuntime {
     if (this.imageHydrateScheduled) {
       return;
     }
+    const cache: Map<string, string> = this.sessionAttachments();
     let needed: boolean = false;
     for (const item of this.messages) {
       if (item.kind !== 'user') {
         continue;
       }
       for (const id of item.imageAttachmentIds) {
-        if (!this.fetchedAttachments.has(id)) {
+        if (!cache.has(id)) {
           needed = true;
           break;
         }
@@ -5874,7 +5917,9 @@ export class AppRuntime {
 
   /**
    * 历史图片按需补字节：`user/message` 只带 attachmentId，
-   * 逐张调 `session/attachment` 拉回 base64 填进对应气泡（失败就标记，别反复问主机）。
+   * 逐张调 `session/attachment` 拉回 base64 放进当前会话的缓存（失败就标记，别反复问主机）。
+   * 注意只写缓存、不再追加到 ChatItem.images：主机字节和本地预览不是同一份，
+   * 追加进去会在同一个气泡里出现两张（本地预览 + 主机回显）。
    */
   private async hydrateHistoryImages(): Promise<void> {
     const harness: HarnessAlphaClient | undefined = this.harness;
@@ -5882,7 +5927,9 @@ export class AppRuntime {
     if (harness === undefined || sessionId.length === 0) {
       return;
     }
-    for (let guard = 0; guard < 24; guard += 1) {
+    const cache: Map<string, string> = this.sessionAttachments();
+    const current = (): boolean => this.harness === harness && cache === this.sessionAttachments();
+    for (let guard = 0; guard < 24 && current(); guard += 1) {
       let attachmentId: string = '';
       let attachmentRef: Record<string, Object> | undefined = undefined;
       for (const item of this.messages) {
@@ -5891,7 +5938,7 @@ export class AppRuntime {
         }
         for (let i = 0; i < item.imageAttachmentIds.length; i += 1) {
           const id: string = item.imageAttachmentIds[i];
-          if (this.fetchedAttachments.has(id)) {
+          if (cache.has(id)) {
             continue;
           }
           attachmentId = id;
@@ -5905,54 +5952,32 @@ export class AppRuntime {
       if (attachmentId.length === 0) {
         return;
       }
-      this.fetchedAttachments.set(attachmentId, '');
+      cache.set(attachmentId, '');
       let body: string = '';
-      const cached: string | undefined = this.attachmentCache.get(attachmentId);
-      if (cached !== undefined) {
-        body = cached;
-      } else {
-        try {
-          body = await harness.sessionAttachment(sessionId, attachmentId, attachmentRef);
-          this.attachmentCache.set(attachmentId, body);
-        } catch (error) {
-          const text: string = errorMessage(error);
-          logWarn('history image fetch failed');
-          // 0.2.2+ 的 Host 要完整 ImageAttachmentRef；只报日志的话用户只会看到图片空着
-          if (text.toLowerCase().indexOf('attachment') >= 0) {
-            this.pushLinkEvent('图片附件读取失败（可能是 Host 版本要求完整引用）');
-          }
-          this.attachmentCache.set(attachmentId, '');
+      try {
+        body = await harness.sessionAttachment(sessionId, attachmentId, attachmentRef);
+        if (!current()) {
+          return;
         }
-      }
-      if (body.length === 0) {
-        this.notify();
+        cache.set(attachmentId, body);
+      } catch (error) {
+        if (!current()) {
+          return;
+        }
+        const text: string = errorMessage(error);
+        logWarn('history image fetch failed');
+        // 0.2.2+ 的 Host 要完整 ImageAttachmentRef；只报日志的话用户只会看到图片空着
+        if (text.toLowerCase().indexOf('attachment') >= 0) {
+          this.pushLinkEvent('图片附件读取失败（可能是 Host 版本要求完整引用）');
+        }
         continue;
+      }
+      if (!current()) {
+        return;
       }
       logInfo('history image ok ' + attachmentId.substring(0, 20) + ' base64=' + body.length +
         ' ref=' + (attachmentRef === undefined ? 'no' : 'yes'));
       this.notify();
-      const next: ChatItem[] = this.messages.slice();
-      let changed: boolean = false;
-      for (let i = 0; i < next.length; i += 1) {
-        const item: ChatItem = next[i];
-        if (!item.imageAttachmentIds.includes(attachmentId) || item.images.includes(body)) {
-          continue;
-        }
-        // 本地已经有预览的图片不要再补主机那份：两份字节不同（本地压过、主机是上传原样），
-        // 补进来就会在同一气泡里变成两张。补图只用于「这条历史消息完全没有本地预览」。
-        if (item.images.length > 0) {
-          continue;
-        }
-        const updated: ChatItem = cloneItem(item);
-        updated.images = updated.images.concat([body]);
-        updated.rev += 1;
-        next[i] = updated;
-        changed = true;
-      }
-      if (changed) {
-        this.messages = next;
-        this.notify();
-      }
     }
   }
 
@@ -6177,6 +6202,71 @@ export class AppRuntime {
       this.store.saveSessionSnapshot(JSON.stringify({ 'host': host, 'at': Date.now(), 'items': rows }));
     } catch (error) {
       logWarn('snapshot save failed');
+    }
+  }
+
+  /** 把工作区列表存成本地快照（只存侧栏分组要用的字段），首屏先画对分组。 */
+  private persistWorkspaceSnapshot(host: string, workspaces: HarnessWorkspace[]): void {
+    if (host.length === 0) {
+      return;
+    }
+    const rows: Record<string, Object>[] = [];
+    for (const item of workspaces) {
+      rows.push({
+        'workspaceId': item.workspaceId,
+        'path': item.path,
+        'title': item.title,
+        'sessionIds': item.sessionIds.slice(),
+        'updatedAt': item.updatedAt
+      });
+    }
+    try {
+      this.store.saveWorkspaceSnapshot(JSON.stringify({ 'host': host, 'at': Date.now(), 'items': rows }));
+    } catch (error) {
+      logWarn('workspace snapshot save failed');
+    }
+  }
+
+  /** 读本地工作区快照（启动预热用）；没有快照、主机不一致或解析失败返回 undefined。 */
+  private loadWorkspaceSnapshot(host: string): HarnessWorkspace[] | undefined {
+    const raw: string = this.store.loadWorkspaceSnapshot(host);
+    if (raw.length === 0) {
+      return undefined;
+    }
+    try {
+      const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const items: Object | undefined = parsed['items'];
+      if (items === undefined || !Array.isArray(items)) {
+        return undefined;
+      }
+      const out: HarnessWorkspace[] = [];
+      for (const entry of items as Object[]) {
+        const row: Record<string, Object> = entry as Record<string, Object>;
+        const id: Object | undefined = row['workspaceId'];
+        if (typeof id !== 'string' || id.length === 0) {
+          continue;
+        }
+        const workspace: HarnessWorkspace = new HarnessWorkspace();
+        workspace.workspaceId = id;
+        const title: Object | undefined = row['title'];
+        workspace.title = typeof title === 'string' ? title : '';
+        const path: Object | undefined = row['path'];
+        workspace.path = typeof path === 'string' ? path : '';
+        const sessionIds: Object | undefined = row['sessionIds'];
+        if (Array.isArray(sessionIds)) {
+          for (const sessionId of sessionIds as Object[]) {
+            if (typeof sessionId === 'string' && sessionId.length > 0) {
+              workspace.sessionIds.push(sessionId);
+            }
+          }
+        }
+        const updatedAt: Object | undefined = row['updatedAt'];
+        workspace.updatedAt = typeof updatedAt === 'number' ? updatedAt : 0;
+        out.push(workspace);
+      }
+      return out;
+    } catch (error) {
+      return undefined;
     }
   }
 
@@ -6630,15 +6720,25 @@ export class AppRuntime {
         }
       }
     }
-    let best: HarnessRemoteSession | undefined = undefined;
+    // 自动选中的会话必须优先挑根会话：子会话要带父会话寻址，自动打开失败会停在
+    // 「请选择会话」空态，用户还得手动点一下才能进。全是子会话时才退回原行为。
+    let bestRoot: HarnessRemoteSession | undefined = undefined;
+    let bestAny: HarnessRemoteSession | undefined = undefined;
     for (const session of this.sessions) {
       if (session.blank) {
         continue;
       }
-      if (best === undefined || session.updatedAt > best.updatedAt) {
-        best = session;
+      if (bestAny === undefined || session.updatedAt > bestAny.updatedAt) {
+        bestAny = session;
+      }
+      if (this.isSubagentSession(session)) {
+        continue;
+      }
+      if (bestRoot === undefined || session.updatedAt > bestRoot.updatedAt) {
+        bestRoot = session;
       }
     }
+    const best: HarnessRemoteSession | undefined = bestRoot !== undefined ? bestRoot : bestAny;
     if (best === undefined) {
       await this.createNewSession();
       return;
@@ -6698,6 +6798,14 @@ export class AppRuntime {
       if (snapshot.length > 0) {
         this.sessions = sortSessions(snapshot);
         LinkLog.write('conn', '先用本地快照铺开 ' + snapshot.length + ' 个会话（随后静默刷新）');
+      }
+    }
+    // 工作区也先用上次成功的快照（按主机校验）铺开，避免首屏只有「默认」分组；
+    // 随后的 workspaceList 会用最新结果覆盖它。
+    if (this.workspaces.length === 0) {
+      const cachedWorkspaces: HarnessWorkspace[] | undefined = this.loadWorkspaceSnapshot(this.lastDeviceId);
+      if (cachedWorkspaces !== undefined) {
+        this.workspaces = cachedWorkspaces;
       }
     }
     this.setBusy(true);
@@ -6891,7 +6999,11 @@ export class AppRuntime {
 
   private async openSessionInternal(harness: HarnessAlphaClient, sessionId: string,
     title: string): Promise<void> {
+    // pickInitialSession / resumeSessionEarly 等自动路径也会走到这里，必须补上父会话登记。
+    this.rememberSessionParentFor(harness, sessionId);
     this.currentSessionId = sessionId;
+    // 换会话立刻把附件缓存切到新会话（旧会话的图片字节不能挂到新会话的气泡上）。
+    this.sessionAttachments();
     this.currentSessionTitle = title;
     // 换会话先清掉上一个会话的团队协作状态，等新会话的投影回来再填。
     this.resetAgentTeamState();
@@ -6990,6 +7102,12 @@ export class AppRuntime {
     this.currentSessionId = '';
     this.currentSessionTitle = '';
     this.sessions = [];
+    // 工作区分组属于当前这台主机；断线/切主机后必须一起清掉，否则新主机会沿用旧列表，
+    // 并且跳过下面的本地工作区快照预热。
+    this.workspaces = [];
+    // 图片缓存同样只属于一条会话；断开后清空，重连时重新按需读取。
+    this.attachmentScope = '';
+    this.attachmentCache = new Map<string, string>();
     this.messages = [];
     this.generating = false;
     this.resetAgentTeamState();
@@ -7520,7 +7638,12 @@ export class AppRuntime {
     const relay: RelayTransport | undefined = this.activeRelay;
     const silence: number = relay !== undefined ? relay.linkSilenceMs() : -1;
     // 已经静默超阈值的旧链路别让它白等 6 秒：给 3 秒，超时立刻判死
-    const timeoutMs: number = silence >= AppRuntime.LINK_STALE_MS ? 3000 : 6000;
+    // 中继（慢链路）下 `harness.transport.describe` 一个来回可能要好几秒，
+    // 3/6 秒的探针会把正常慢链路误判成死链，进而断开重连；按慢链路放宽 3 倍。
+    let timeoutMs: number = silence >= AppRuntime.LINK_STALE_MS ? 3000 : 6000;
+    if (this.slowLink) {
+      timeoutMs = timeoutMs * 3;
+    }
     this.foregroundProbeInFlight = true;
     const startedAt: number = Date.now();
     core.rpc('harness.transport.describe', {}, timeoutMs, 'probe-fg').then(() => {
@@ -7922,7 +8045,7 @@ export class AppRuntime {
     try {
       for (let i = 0; i < 3; i++) {
         const started: number = Date.now();
-        await core.rpc('harness.transport.describe', {}, 6000, 'latency');
+        await core.rpc('harness.transport.describe', {}, this.slowLink ? 15000 : 6000, 'latency');
         samples.push(Date.now() - started);
       }
       let total: number = 0;

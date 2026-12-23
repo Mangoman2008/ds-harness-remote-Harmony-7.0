@@ -63,6 +63,8 @@ class DrainingLeg {
 export class SecureTransport implements UpgradeableSecureChannel {
   /** 等握手完成的上限：超过就按真正的连接失败处理（握手本身有 12s 预算）。 */
   private static readonly SEND_WAIT_MS: number = 8000;
+  /** 等 Noise 握手应答的预算：中继下放宽到 30s（中继只有十几 KB/s，握手帧可能排队）。 */
+  handshakeTimeoutMs: number = 15000;
   private inner: RelayTransport;
   private identity: DeviceIdentity;
   private host: AuthorizedPeerDevice;
@@ -150,9 +152,9 @@ export class SecureTransport implements UpgradeableSecureChannel {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
-        logError('noise: timeout waiting msg2 (15s)');
+        logError('noise: timeout waiting msg2 (' + Math.round(this.handshakeTimeoutMs / 1000) + 's)');
         finish(new Error('安全握手超时'));
-      }, 15000);
+      }, this.handshakeTimeoutMs);
       logInfo('noise: waiting for msg2, sending msg1');
       this.inner.onHandshakeStep = (step: number, data: Uint8Array) => {
         logInfo('noise: got handshake step=' + step + ' len=' + data.length);

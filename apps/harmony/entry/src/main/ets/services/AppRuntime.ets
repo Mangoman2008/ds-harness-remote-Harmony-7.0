@@ -3332,11 +3332,13 @@ export class AppRuntime {
       const stageNow: string = this.connectStage.length > 0 ? this.connectStage : '—';
       LinkLog.write('conn', '连接超过 ' + seconds + ' 秒没完成，判超时并放弃（stage='
         + stageNow + '）');
-      if (stageNow.indexOf('读取主机能力') >= 0 && !this.relayFallback) {
+      if (stageNow.indexOf('读取主机能力') >= 0) {
         // 握手过了、能力请求没回来 = 数据面不通（常见于 TURN/P2P 被网络挡住）。
-        // 置位降级标志，下一次连接只走服务器中继。
+        // 落成真正的升级冷却：接下来 10 分钟该主机不再尝试直连升级，只走中继。
+        // （旧代码只置了 relayFallback，从没有任何地方读它，日志承诺的降级从没发生。）
         this.relayFallback = true;
-        LinkLog.write('conn', '数据面疑似不通，下次连接将降级为「仅服务器中继」');
+        this.markUpgradeFailure(deviceId);
+        LinkLog.write('conn', '数据面疑似不通，10 分钟内该主机不再尝试直连升级（只走中继）');
       }
       this.connectCancelled = true;
       this.teardownConnection();
@@ -7688,7 +7690,7 @@ export class AppRuntime {
     const startedAt: number = Date.now();
     // 用一个只读、便宜的传输层 RPC 当探针；老主机不认识也没关系——
     // 「主机回了错误」同样证明链路活着。
-    core.rpc('harness.transport.describe', {}, 6000, 'probe').then(() => {
+    core.rpc('harness.transport.describe', {}, this.slowLink ? 18000 : 6000, 'probe').then(() => {
       this.probeInFlight = false;
       LinkLog.write('probe', (onChat ? '会话页' : '设备页') + '空闲 ' + silence
         + 'ms，探测成功（' + (Date.now() - startedAt) + 'ms）');

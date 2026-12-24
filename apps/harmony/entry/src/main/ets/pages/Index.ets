@@ -23,6 +23,7 @@ import { BOT_ORIGIN, botApprovalToChatItem, botRowToChatItem, botRowVisible } fr
 import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSkill } from '../net/HarnessClient';
 import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, DockAction, KitButton, EmptyState } from './ChatKit';
+import { isVisibleSession } from '../util/SessionVisibility';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
@@ -2361,7 +2362,12 @@ struct Index {
     const base: HarnessRemoteSession[] = this.sessionSearchActive
       ? this.searchBaseSessions() : this.sessions;
     const list: HarnessRemoteSession[] = [];
+    const query: string = this.sessionSearchActive ? this.sessionSearchInput.trim() : '';
     for (const session of base) {
+      // 子会话不进平铺列表；空白占位只保留当前打开的那个、也不参与搜索（对齐 Desktop/Android）
+      if (!isVisibleSession(session.sessionId, session.blank, session.origin, this.currentSessionId, query)) {
+        continue;
+      }
       // 归档的会话默认不进列表；搜索时照常给结果，别让搜到的会话凭空消失
       if (this.workspaceFilter.length > 0 && session.cwd !== this.workspaceFilter) {
         continue;

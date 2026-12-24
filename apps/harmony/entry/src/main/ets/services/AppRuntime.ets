@@ -2615,6 +2615,9 @@ export class AppRuntime {
   private firstScreenLoaded: boolean = false;
   /** 第一轮 LAN-only 失败后，第二轮（带 STUN/TURN）被推迟到首屏之后。 */
   private upgradeIceRetryPending: boolean = false;
+  /** 同一时刻只发一份 session/list：建连后首屏加载与事件触发的刷新可能并发，
+   *  上游 #766 就是并发多次全量列表把中继打爆/断开。 */
+  private sessionListInFlight: Promise<HarnessRemoteSession[]> | undefined = undefined;
 
   /** 链路快慢变化（中继 ↔ 直连）时同步给 HarnessClient / 列表预算。 */
   private applySlowLink(label: string): void {
@@ -6592,7 +6595,8 @@ export class AppRuntime {
     }
     try {
       const revision: number = ++this.queueRevision;
-      const sessions: HarnessRemoteSession[] = await harness.sessionList(12000);
+      const budget: number = this.slowLink ? AppRuntime.SLOW_SESSION_LIST_BUDGET_MS : 12000;
+      const sessions: HarnessRemoteSession[] = await this.requestSessionList(harness, budget);
       if (this.harness === harness && this.phase === PHASE_CHAT && revision === this.queueRevision) {
         this.sessions = sortSessions(sessions);
         this.rememberSessions(this.sessions);
@@ -7207,13 +7211,29 @@ export class AppRuntime {
     }
   }
 
+  private requestSessionList(harness: HarnessAlphaClient, budget: number): Promise<HarnessRemoteSession[]> {
+    const inFlight: Promise<HarnessRemoteSession[]> | undefined = this.sessionListInFlight;
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+    const run: Promise<HarnessRemoteSession[]> = harness.sessionList(budget);
+    this.sessionListInFlight = run;
+    const clear = (): void => {
+      if (this.sessionListInFlight === run) {
+        this.sessionListInFlight = undefined;
+      }
+    };
+    run.then(clear, clear);
+    return run;
+  }
+
   private async sessionListWithRetry(harness: HarnessAlphaClient): Promise<HarnessRemoteSession[]> {
     // 预算：局域网 20 秒；中继只有十几 KB/s，给 45 秒并且不再自动重试
     // （原来超时后重试一次，中继下最坏要等 12+12 秒才把错误摆到用户面前）。
     const budget: number = this.slowLink
       ? AppRuntime.SLOW_SESSION_LIST_BUDGET_MS : AppRuntime.SESSION_LIST_BUDGET_MS;
     try {
-      return await harness.sessionList(budget);
+      return await this.requestSessionList(harness, budget);
     } catch (error) {
       const wrapped: Error = asError(error);
       if (!(wrapped instanceof RemoteGatewayError) || wrapped.code !== 'RPC_TIMEOUT') {
@@ -7225,7 +7245,7 @@ export class AppRuntime {
       }
       logWarn('session/list timed out, retrying once');
       await delay(1500);
-      return await harness.sessionList(budget);
+      return await this.requestSessionList(harness, budget);
     }
   }
 
@@ -7379,6 +7399,7 @@ export class AppRuntime {
         return;
       });
     }
+    this.sessionListInFlight = undefined;
     const harness: HarnessAlphaClient | undefined = this.harness;
     this.harness = undefined;
     this.connectedHostName = '';

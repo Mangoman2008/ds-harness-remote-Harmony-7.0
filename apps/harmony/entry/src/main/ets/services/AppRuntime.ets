@@ -7317,15 +7317,22 @@ export class AppRuntime {
     // 历史里的图片只有 attachmentId，这里排程补水（自动打开的会话也走这条）
     this.scheduleImageHydration();
     let turnOpen: boolean = false;
+    let sawTurnMarker: boolean = false;
     for (const entry of page.entries) {
       if (entry.event.type === 'turn/start') {
         turnOpen = true;
+        sawTurnMarker = true;
       } else if (entry.event.type === 'turn/end') {
         turnOpen = false;
+        sawTurnMarker = true;
       }
     }
+    // 历史里已有明确的 turn 边界时，以历史为准：会话列表的 running 可能是旧的
+    // （Codex/ACP 回合完成后手机端拿不到 thread/status/changed，会一直显示「运行中」，
+    // 直到电脑端再发一条新 turn 才自愈 —— 上游 #655 / #1132）。只有这一页完全没有
+    // turn 事件（例如刚翻到纯消息页）才回退用 session.running。
     let running: boolean = turnOpen;
-    if (!running) {
+    if (!running && !sawTurnMarker) {
       for (const session of this.sessions) {
         if (session.sessionId === sessionId && session.running) {
           running = true;

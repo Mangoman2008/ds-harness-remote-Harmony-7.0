@@ -91,6 +91,8 @@ function buildEnglish(): Map<string, string> {
   map.set(' MB 上限', ' MB limit');
   map.set(' 个读不出来', ' unreadable');
   map.set('打开会话失败：', 'Could not open the conversation: ');
+  map.set('还没有选择会话', 'No conversation selected');
+  map.set('点右上角菜单从会话列表里选一个', 'Use the top-right menu to pick one from the conversation list');
   map.set('Bot 团队', 'Bot team');
   map.set('已连接', 'Connected');
   map.set('未连接', 'Not connected');

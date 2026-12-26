@@ -4533,6 +4533,12 @@ export class AppRuntime {
       this.hydrateHistoryImages().catch(() => undefined);
       this.clearRetry();
     } catch (error) {
+      if (this.isSupersededOpen(error) || this.currentSessionId !== sessionId) {
+        // 被后一次打开顶掉（用户连点/自动恢复抢先）：后一次会接管界面，这里安静退出
+        this.setBusy(false);
+        this.notify();
+        return;
+      }
       this.errorMsg = this.sessionStreamHint(error);
       this.setRetry(isTransportFailure(error) ? '重连并重新打开' : '重新打开会话', () => {
         if (isTransportFailure(error)) {
@@ -4584,6 +4590,12 @@ export class AppRuntime {
       this.hydrateHistoryImages().catch(() => undefined);
       logInfo('session reopened -> ' + sessionId);
     } catch (error) {
+      if (this.isSupersededOpen(error)) {
+        logWarn('reopen superseded by a newer open');
+        this.setBusy(false);
+        this.notify();
+        return;
+      }
       const text: string = errorMessage(error);
       logWarn('reopen session failed: ' + text);
       this.nudgeLink();
@@ -4631,6 +4643,18 @@ export class AppRuntime {
     } catch (error) {
       logWarn('recheck link failed');
     }
+  }
+
+  /**
+   * 一次打开被后一次打开顶掉（session/follow 的 superseded/CANCELLED）：
+   * 本机连续切会话时旧请求的正常取消，不是错误，不能糊用户一脸红条。
+   */
+  private isSupersededOpen(error: Object): boolean {
+    if (error instanceof RemoteGatewayError && error.code === 'CANCELLED') {
+      return true;
+    }
+    const text: string = (error instanceof Error ? error.message : String(error)).toLowerCase();
+    return text.indexOf('superseded') >= 0;
   }
 
   /** 会话流失败时给用户看的文案：区分「传输断了」和「主机拒绝」。 */
@@ -7124,11 +7148,19 @@ export class AppRuntime {
     try {
       await this.openSessionInternal(this.requireHarness(), best.sessionId, sessionTitle(best));
     } catch (error) {
+      if (this.isSupersededOpen(error)) {
+        // 自动挑的会话被用户的点击（或另一次自动打开）顶掉：不是失败
+        logWarn('initial session open superseded');
+        this.setBusy(false);
+        this.notify();
+        return;
+      }
       logError('open initial session failed');
       this.currentSessionId = '';
       this.currentSessionTitle = '请选择会话';
       this.messages = [];
       this.generating = false;
+      this.setBusy(false);
       this.errorMsg = '打开会话失败：' + errorMessage(error);
       this.notify();
     }
@@ -7146,6 +7178,10 @@ export class AppRuntime {
       this.hydrateHistoryImages().catch(() => undefined);
       logInfo('resumed early -> ' + sessionId);
     } catch (error) {
+      if (this.isSupersededOpen(error)) {
+        logWarn('early resume superseded');
+        return;
+      }
       logWarn('early resume failed');
       this.errorMsg = this.sessionStreamHint(error);
       this.setRetry(isTransportFailure(error) ? '重连并重新打开' : '重新打开会话', () => {

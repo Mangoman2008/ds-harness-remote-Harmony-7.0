@@ -7166,6 +7166,20 @@ struct Index {
                   .fontSize(13)
                   .fontColor(this.pal().text3)
                   .padding(32)
+              } else if (this.currentSessionId.length === 0) {
+                // 还没选会话（打开被取消/出错回到空态）：别显示「发送第一条消息」的引导，那会让人以为在会话里
+                Column({ space: 8 }) {
+                  Text('💬')
+                    .fontSize(22)
+                  Text(this.tr('还没有选择会话'))
+                    .fontSize(this.fs(13))
+                    .fontColor(this.pal().text2)
+                  Text(this.tr('点右上角菜单从会话列表里选一个'))
+                    .fontSize(this.fs(11))
+                    .fontColor(this.pal().text3)
+                }
+                .alignItems(HorizontalAlign.Center)
+                .padding({ top: 40, bottom: 10 })
               } else {
                 // 空会话别只留一句话：给几条能直接点的提示词，顺手把 slash 入口说清楚
                 Column({ space: 8 }) {

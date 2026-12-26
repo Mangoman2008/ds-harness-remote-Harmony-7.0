@@ -11186,7 +11186,7 @@ struct Index {
   private downloadHostFile(path: string, name: string): void {
     const label: string = name.length > 0 ? name : path.substring(path.lastIndexOf('/') + 1);
     promptAction.showToast({ message: this.tr('正在下载') + ' ' + label + '…', duration: 2000 });
-    this.runtime.readFileBuffer(path).then((buffer: ArrayBuffer) => {
+    this.runtime.downloadFileBuffer(path).then((buffer: ArrayBuffer) => {
       return saveBufferToDocument(label, buffer);
     }).then((uri: string) => {
       if (uri.length === 0) {

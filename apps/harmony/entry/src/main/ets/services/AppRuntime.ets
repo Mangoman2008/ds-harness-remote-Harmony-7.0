@@ -4088,6 +4088,90 @@ export class AppRuntime {
     return bytes.buffer as ArrayBuffer;
   }
 
+  /**
+   * 下载主机文件（带断点续传）：按 1 MiB 分块读，传输中途断开就等重连后从断点继续。
+   * 中继下 5 MB 文件要跑好几分钟，期间连接被服务端踢掉是常态（code 1006），
+   * 以前一断就整份失败；现在重连后接着读，不丢已下载的部分。
+   */
+  async downloadFileBuffer(path: string, onProgress?: (done: number, total: number) => void): Promise<ArrayBuffer> {
+    const sessionId: string = this.currentSessionId;
+    if (sessionId.length === 0) {
+      throw new Error('还没连上会话');
+    }
+    const maxBytes: number = AppRuntime.FILE_PREVIEW_LIMIT;
+    const size: number = await this.downloadSizeWithReconnect(sessionId, path);
+    if (size <= 0) {
+      throw new Error('读不到文件大小（主机没返回 stat.bytes）');
+    }
+    if (size > maxBytes) {
+      throw new Error('文件 ' + Math.round(size / 1024 / 1024) + ' MB，超过本机下载上限 '
+        + Math.round(maxBytes / 1024 / 1024) + ' MB');
+    }
+    const chunk: number = 1024 * 1024;
+    const out: Uint8Array = new Uint8Array(size);
+    let offset: number = 0;
+    this.fileReadProgress = 0;
+    this.notify();
+    try {
+      while (offset < size) {
+        const length: number = Math.min(chunk, size - offset);
+        const got: Uint8Array = await this.downloadRangeWithReconnect(sessionId, path, offset, length);
+        out.set(got, offset);
+        offset += got.length;
+        this.fileReadProgress = offset / size;
+        if (onProgress !== undefined) {
+          onProgress(offset, size);
+        }
+        this.notify();
+      }
+      return out.buffer as ArrayBuffer;
+    } finally {
+      this.fileReadProgress = -1;
+      this.notify();
+    }
+  }
+
+  private async downloadSizeWithReconnect(sessionId: string, path: string): Promise<number> {
+    const deadline: number = Date.now() + 120000;
+    for (;;) {
+      const harness: HarnessAlphaClient | undefined = this.harness;
+      if (harness !== undefined && this.phase === PHASE_CHAT) {
+        try {
+          return await harness.workspaceFileSize(sessionId, path);
+        } catch (error) {
+          if (!isTransportFailure(error)) {
+            throw asError(error);
+          }
+        }
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('连接一直没恢复，下载已取消');
+      }
+      await delay(1000);
+    }
+  }
+
+  private async downloadRangeWithReconnect(sessionId: string, path: string, offset: number,
+    length: number): Promise<Uint8Array> {
+    const deadline: number = Date.now() + 300000;
+    for (;;) {
+      const harness: HarnessAlphaClient | undefined = this.harness;
+      if (harness !== undefined && this.phase === PHASE_CHAT) {
+        try {
+          return await harness.readFileBytesRange(sessionId, path, offset, length);
+        } catch (error) {
+          if (!isTransportFailure(error)) {
+            throw asError(error);
+          }
+        }
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('传输反复中断，下载已取消');
+      }
+      await delay(1000);
+    }
+  }
+
   /** 预览用的文件读取上限（分块读，主机单块 2 MiB 不再限制我们）。 */
   static readonly FILE_PREVIEW_LIMIT: number = 64 * 1024 * 1024;
   /** 分块读取进度 0..1（-1 表示没在读）。 */

@@ -1,26 +1,63 @@
 /**
- * 把主机文件字节保存到本机（系统文件保存面板，由用户选位置）。
+ * 把主机文件字节保存到本机 Downloads。
  *
- * 用在文件卡片的「下载」：读回的是主机原文件的字节，不经过文本/图片解码，
- * 二进制（hap/apk/zip/Office…）也能原样落盘。
+ * 用 `DocumentPickerMode.DOWNLOAD`（系统「下载」模式）：不弹文件管理选位置，直接落进
+ * 系统下载目录（我的手机 / Download / <包名> 下）。
+ * 注意 DOWNLOAD 模式 `save()` 返回的是**目录 URI**（不是文件），要自己拼文件名再创建；
+ * DEFAULT 模式才返回已创建好的文件 URI。
+ * 系统不支持下载模式时退回默认保存面板（由用户选位置）。
  */
-import { picker } from '@kit.CoreFileKit';
-import { fileIo } from '@kit.CoreFileKit';
+import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
+import { logWarn } from '../util/Log';
 
 /**
- * 打开系统保存面板并写入字节。返回保存后的 URI；用户取消返回空串。
- * 文件名由调用方给（带扩展名），面板里用户还能改位置/名字。
+ * 保存字节。返回保存位置（文件路径或 URI）；用户取消返回空串。
+ * 文件名由调用方给（带扩展名）。
  */
 export async function saveBufferToDocument(name: string, bytes: ArrayBuffer): Promise<string> {
   const safeName: string = name.length > 0 ? name : 'download.bin';
-  const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
-  options.newFileNames = [safeName];
-  const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
-  const uris: string[] = await documentPicker.save(options);
-  if (uris === undefined || uris.length === 0 || uris[0].length === 0) {
+  // 1) 优先系统「下载」模式：直接落到系统下载目录，不弹选择界面
+  try {
+    const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+    options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+    const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
+    const uris: string[] = await documentPicker.save(options);
+    if (uris === undefined || uris.length === 0 || uris[0].length === 0) {
+      // 用户取消：别再弹一次默认面板
+      return '';
+    }
+    {
+      let dir: string = uris[0];
+      if (!dir.endsWith('/')) {
+        dir = dir + '/';
+      }
+      let target: string = dir + safeName;
+      try {
+        target = new fileUri.FileUri(dir + encodeURIComponent(safeName)).path;
+      } catch (error) {
+        // URI 解析失败就按原样拼（多数文件名没有空格/特殊字符）
+      }
+      const file = fileIo.openSync(target,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(file.fd, bytes);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      return target;
+    }
+  } catch (error) {
+    logWarn('download-mode save failed, fallback to picker');
+  }
+  // 2) 退回默认保存面板：用户自己选位置
+  const options2: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+  options2.newFileNames = [safeName];
+  const picker2: picker.DocumentViewPicker = new picker.DocumentViewPicker();
+  const uris2: string[] = await picker2.save(options2);
+  if (uris2 === undefined || uris2.length === 0 || uris2[0].length === 0) {
     return '';
   }
-  const uri: string = uris[0];
+  const uri: string = uris2[0];
   const file = fileIo.openSync(uri, fileIo.OpenMode.READ_WRITE);
   try {
     fileIo.writeSync(file.fd, bytes);

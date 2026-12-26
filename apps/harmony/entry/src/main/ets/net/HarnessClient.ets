@@ -1091,6 +1091,36 @@ export class HarnessAlphaClient {
   }
 
   /**
+   * 读主机文件的一段字节（单次 RPC，最多 MAX_READ_BYTES-1）。
+   * 给「下载」的断点续传用：传输断开后按同一个 offset/length 重试，不用从头再来。
+   */
+  async readFileBytesRange(sessionId: string, path: string, offset: number,
+    length: number): Promise<Uint8Array> {
+    if (length <= 0 || length > MAX_READ_BYTES - 1) {
+      throw new Error('读块长度不合法');
+    }
+    const helper: util.Base64Helper = new util.Base64Helper();
+    const range: Record<string, Object> = { 'offset': offset, 'length': length };
+    const options: Record<string, Object> = { 'range': range };
+    const args: Record<string, Object> = {
+      'workspaceFileScopeId': sessionId,
+      'path': path,
+      'options': options
+    };
+    const value: Object = await this.callValue('workspaceFiles/readBytes', args);
+    const root: Record<string, Object> | undefined = asRecord(value);
+    const data: string = root !== undefined ? jsonStr(root, 'data', '') : '';
+    if (data.length === 0) {
+      throw new Error('没读到数据（offset=' + offset + '）');
+    }
+    const bytes: Uint8Array = helper.decodeSync(data);
+    if (bytes.length !== length) {
+      throw new Error('块长度不对（' + bytes.length + '/' + length + '）');
+    }
+    return bytes;
+  }
+
+  /**
    * 分块读一个大文件（超过主机单次 2 MiB 上限也能读）。
    *
    * 主机 `workspaceFiles/readBytes` 每次最多 2 MiB，所以按块发 range 请求、

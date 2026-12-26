@@ -24,6 +24,7 @@ import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSki
 import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, DockAction, KitButton, EmptyState } from './ChatKit';
 import { isVisibleSession } from '../util/SessionVisibility';
+import { saveBufferToDocument } from '../services/FileSaver';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
@@ -10535,6 +10536,16 @@ struct Index {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
+          // 下载：把主机原文件原样读回来存到本机（不依赖预览，hap/zip 这类也能存）
+          Text(this.tr('下载'))
+            .fontSize(this.fs(11))
+            .fontColor('#22D3EE')
+            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+            .borderRadius(8)
+            .backgroundColor('rgba(34,211,238,0.10)')
+            .onClick(() => {
+              this.downloadHostFile(card.path, card.name);
+            })
           Text('›')
             .fontSize(this.fs(15))
             .fontColor(this.pal().text3)
@@ -11171,6 +11182,26 @@ struct Index {
    * 按扩展名分流：文本/图片/PDF 才预览，Office 先探测主机能力，
    * 其它类型不读任何数据、只提示去电脑上打开。
    */
+  /** 文件卡「下载」：按块读回主机字节，再用系统保存面板存到本机。 */
+  private downloadHostFile(path: string, name: string): void {
+    const label: string = name.length > 0 ? name : path.substring(path.lastIndexOf('/') + 1);
+    promptAction.showToast({ message: this.tr('正在下载') + ' ' + label + '…', duration: 2000 });
+    this.runtime.readFileBuffer(path).then((buffer: ArrayBuffer) => {
+      return saveBufferToDocument(label, buffer);
+    }).then((uri: string) => {
+      if (uri.length === 0) {
+        promptAction.showToast({ message: this.tr('已取消保存') });
+        return;
+      }
+      promptAction.showToast({ message: this.tr('已保存到本机') + '\n' + label, duration: 3000 });
+    }).catch((error: Error) => {
+      promptAction.showToast({
+        message: this.tr('下载失败') + '：' + errorMessage(error),
+        duration: 4000
+      });
+    });
+  }
+
   private routeFilePreview(path: string, size: number): void {
     if (AppRuntime.isImagePath(path)) {
       this.previewImageFile(path);

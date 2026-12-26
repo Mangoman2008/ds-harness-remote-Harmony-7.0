@@ -272,6 +272,11 @@ function buildEnglish(): Map<string, string> {
   map.set('助手回复', 'Assistant reply');
   map.set('图片加载中…', 'Loading image…');
   map.set('图片加载失败', 'Image failed to load');
+  map.set('下载', 'Download');
+  map.set('正在下载', 'Downloading');
+  map.set('已取消保存', 'Save cancelled');
+  map.set('已保存到本机', 'Saved to this device');
+  map.set('下载失败', 'Download failed');
   map.set('加载超时（Host 无响应）', 'Load timed out (Host did not respond)');
   map.set('图片服务返回', 'Image service returned');
   map.set('图片读取超过上限', 'Image read exceeded the limit');

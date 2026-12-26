@@ -7110,6 +7110,23 @@ export class AppRuntime {
     }
   }
 
+  /**
+   * 自动选中的首个会话：历史还没回来时先显示「正在加载会话…」。
+   * 原来这里不置 busy，`messages` 为空又会渲染成「发送第一条消息开始对话」的空态，
+   * 中继慢的时候看着像会话是空的（其实第一帧还在路上）。
+   */
+  private async openInitialSession(harness: HarnessAlphaClient, sessionId: string,
+    title: string): Promise<void> {
+    this.setBusy(true);
+    this.notify();
+    try {
+      await this.openSessionInternal(harness, sessionId, title);
+    } finally {
+      this.setBusy(false);
+      this.notify();
+    }
+  }
+
   private async pickInitialSession(): Promise<void> {
     // 断线重连回来的：直接回原来那个会话，别按更新时间另挑一个
     const resume: string = this.pendingResumeSessionId;
@@ -7117,7 +7134,7 @@ export class AppRuntime {
     if (resume.length > 0) {
       for (const session of this.sessions) {
         if (session.sessionId === resume) {
-          await this.openSessionInternal(this.requireHarness(), resume, sessionTitle(session));
+          await this.openInitialSession(this.requireHarness(), resume, sessionTitle(session));
           return;
         }
       }
@@ -7146,7 +7163,7 @@ export class AppRuntime {
       return;
     }
     try {
-      await this.openSessionInternal(this.requireHarness(), best.sessionId, sessionTitle(best));
+      await this.openInitialSession(this.requireHarness(), best.sessionId, sessionTitle(best));
     } catch (error) {
       if (this.isSupersededOpen(error)) {
         // 自动挑的会话被用户的点击（或另一次自动打开）顶掉：不是失败

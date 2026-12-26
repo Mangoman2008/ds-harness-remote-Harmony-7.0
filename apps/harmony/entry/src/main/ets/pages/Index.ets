@@ -468,6 +468,9 @@ struct Index {
   /** 下载结果提示（成功/失败/取消），横幅里显示几秒再消失。 */
   @State downloadNotice: string = '';
   @State downloadNoticeOk: boolean = true;
+  /** 正在下载 / 刚下载完的文件卡路径（进度和结果都显示在那张卡片自己的按钮位置上）。 */
+  @State downloadCardPath: string = '';
+  @State downloadNoticeCardPath: string = '';
   private downloadNoticeTimer: number = -1;
   /** 3 秒没有新进展就判超时，别无限转圈。 */
   @State filePreviewStalled: boolean = false;
@@ -7363,63 +7366,6 @@ struct Index {
     .height('100%')
   }
 
-  /** 文件下载进度条：贴在输入坞上方，下载期间一直可见（中继下要跑一分多钟，不能只靠一闪而过的 toast）。 */
-  @Builder
-  DownloadBanner() {
-    if (this.downloadLabel.length > 0 && (this.fileReadProgressUi >= 0 || this.downloadWaitingUi)) {
-      Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          LoadingProgress()
-            .width(14)
-            .height(14)
-            .color('#22D3EE')
-          Text(this.downloadWaitingUi
-            ? this.tr('连接中断，等待重连后继续') + '…'
-            : this.tr('正在下载') + ' ' + this.downloadLabel + ' ' + Math.round(Math.max(0, this.fileReadProgressUi) * 100) + '%')
-            .fontSize(this.fs(11))
-            .fontColor(this.pal().text2)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .width('100%')
-        Progress({
-          value: Math.round(Math.max(0, this.fileReadProgressUi) * 100),
-          total: 100,
-          type: ProgressType.Linear
-        })
-          .width('100%')
-          .height(4)
-          .color('#22D3EE')
-          .backgroundColor('rgba(34,211,238,0.18)')
-      }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-      .backgroundColor(this.pal().panel)
-      .borderRadius(14)
-      .border({ width: 1, color: this.pal().border })
-      .margin({ left: 10, right: 10, bottom: 6 })
-    } else if (this.downloadNotice.length > 0) {
-      Row({ space: 8 }) {
-        Text(this.downloadNoticeOk ? '✓' : '✗')
-          .fontSize(this.fs(12))
-          .fontColor(this.downloadNoticeOk ? '#34D399' : '#F85749')
-        Text(this.downloadNotice)
-          .fontSize(this.fs(11))
-          .fontColor(this.downloadNoticeOk ? '#34D399' : '#F85749')
-          .layoutWeight(1)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-      .backgroundColor(this.pal().panel)
-      .borderRadius(14)
-      .border({ width: 1, color: this.pal().border })
-      .margin({ left: 10, right: 10, bottom: 6 })
-    }
-  }
-
   /** 底部输入坞：不再是整条玻璃，图片键、输入框、发送键各自一块玻璃，中间留缝。 */
   /** 写作辅助：提示词库 / 全屏编辑（点输入坞上的 ✦ 打开）。 */
   @Builder
@@ -7853,8 +7799,6 @@ struct Index {
   @Builder
   ComposerDock() {
     Column() {
-      // 文件下载进度/结果横幅：放进输入坞 Column，保证贴在输入框上方可见
-      this.DownloadBanner()
       if (this.failedRows.length > 0) {
         this.FailedPromptDock()
       }
@@ -10587,6 +10531,10 @@ struct Index {
    * 助手交付文件卡：图标 + 文件名（有大小才显示）。
    * 点击直接走 routeFilePreview，大小留 0 由它自己 stat，不额外发 RPC。
    */
+  /**
+   * 助手交付文件卡：图标 + 文件名（有大小才显示）。
+   * 点击直接走 routeFilePreview，大小留 0 由它自己 stat，不额外发 RPC。
+   */
   @Builder
   MessageFileCards(text: string) {
     Column({ space: 8 }) {
@@ -10595,53 +10543,93 @@ struct Index {
         .fontColor(this.pal().text3)
         .width('100%')
       ForEach(assistantFileCards(text), (card: ChatFileCard) => {
-        Row({ space: 10 }) {
-          // 类型角标：比 🔗 图标更像“文件卡”，一眼能分清 md / zip / pdf
-          Text(this.fileExtBadge(card.name))
-            .fontSize(this.fs(9))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#22D3EE')
-            .width(34)
-            .height(34)
-            .textAlign(TextAlign.Center)
-            .backgroundColor('rgba(34,211,238,0.12)')
-            .borderRadius(8)
-          Column({ space: 2 }) {
-            Text(card.name)
-              .fontSize(this.fs(13))
-              .fontColor(this.pal().text)
-              .width('100%')
-              .textAlign(TextAlign.Start)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(card.size > 0 ? sizeLabel(card.size) : this.tr('点击预览'))
-              .fontSize(this.fs(10))
+        Column() {
+          Row({ space: 10 }) {
+            // 类型角标：比 🔗 图标更像“文件卡”，一眼能分清 md / zip / pdf
+            Text(this.fileExtBadge(card.name))
+              .fontSize(this.fs(9))
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#22D3EE')
+              .width(34)
+              .height(34)
+              .textAlign(TextAlign.Center)
+              .backgroundColor('rgba(34,211,238,0.12)')
+              .borderRadius(8)
+            Column({ space: 2 }) {
+              Text(card.name)
+                .fontSize(this.fs(13))
+                .fontColor(this.pal().text)
+                .width('100%')
+                .textAlign(TextAlign.Start)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.downloadCardPath === card.path
+                ? (this.downloadWaitingUi
+                  ? this.tr('连接中断，等待重连后继续')
+                  : this.tr('正在下载') + ' ' + Math.round(Math.max(0, this.fileReadProgressUi) * 100) + '%')
+                : (card.size > 0 ? sizeLabel(card.size) : this.tr('点击预览')))
+                .fontSize(this.fs(10))
+                .fontColor(this.downloadCardPath === card.path ? '#22D3EE' : this.pal().text3)
+                .width('100%')
+                .textAlign(TextAlign.Start)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            if (this.downloadCardPath === card.path && (this.fileReadProgressUi >= 0 || this.downloadWaitingUi)) {
+              // 下载中：按钮原位显示百分比，卡片底部同时有一条细进度线
+              Text(Math.round(Math.max(0, this.fileReadProgressUi) * 100) + '%')
+                .fontSize(this.fs(11))
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#22D3EE')
+                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                .borderRadius(8)
+                .backgroundColor('rgba(34,211,238,0.10)')
+            } else if (this.downloadNoticeCardPath === card.path && this.downloadNotice.length > 0) {
+              // 刚下完/失败：同一位置停留几秒，不用去别处找提示
+              Text(this.downloadNoticeOk ? '✓ ' + this.tr('已保存') : '✗ ' + this.tr('失败'))
+                .fontSize(this.fs(11))
+                .fontColor(this.downloadNoticeOk ? '#34D399' : '#F85749')
+                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                .borderRadius(8)
+                .backgroundColor(this.downloadNoticeOk ? 'rgba(52,211,153,0.12)' : 'rgba(248,87,73,0.12)')
+            } else {
+              // 下载：把主机原文件原样读回来存到本机（不依赖预览，hap/zip 这类也能存）
+              Text(this.tr('下载'))
+                .fontSize(this.fs(11))
+                .fontColor('#22D3EE')
+                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                .borderRadius(8)
+                .backgroundColor('rgba(34,211,238,0.10)')
+                .onClick(() => {
+                  this.downloadHostFile(card.path, card.name);
+                })
+            }
+            Text('›')
+              .fontSize(this.fs(15))
               .fontColor(this.pal().text3)
-              .width('100%')
-              .textAlign(TextAlign.Start)
           }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-          // 下载：把主机原文件原样读回来存到本机（不依赖预览，hap/zip 这类也能存）
-          Text(this.tr('下载'))
-            .fontSize(this.fs(11))
-            .fontColor('#22D3EE')
-            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-            .borderRadius(8)
-            .backgroundColor('rgba(34,211,238,0.10)')
-            .onClick(() => {
-              this.downloadHostFile(card.path, card.name);
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+          if (this.downloadCardPath === card.path && (this.fileReadProgressUi >= 0 || this.downloadWaitingUi)) {
+            Progress({
+              value: Math.round(Math.max(0, this.fileReadProgressUi) * 100),
+              total: 100,
+              type: ProgressType.Linear
             })
-          Text('›')
-            .fontSize(this.fs(15))
-            .fontColor(this.pal().text3)
+              .width('100%')
+              .height(2)
+              .color('#22D3EE')
+              .backgroundColor('rgba(34,211,238,0.18)')
+          }
         }
         .width('100%')
-        .padding({ left: 10, right: 10, top: 10, bottom: 10 })
         .backgroundColor(this.pal().card)
         .borderRadius(12)
         .border({ width: 1, color: this.pal().border })
         .shadow({ radius: 6, color: 'rgba(0,0,0,0.06)', offsetY: 2 })
+        .clip(true)
         .onClick(() => {
           this.routeFilePreview(card.path, card.size);
         })
@@ -11269,15 +11257,17 @@ struct Index {
    * 其它类型不读任何数据、只提示去电脑上打开。
    */
   /** 下载结束后的横幅提示：停留 8 秒，成功绿色、失败红色（另有一条系统 toast）。 */
-  private showDownloadNotice(text: string, ok: boolean): void {
+  private showDownloadNotice(text: string, ok: boolean, cardPath: string = ''): void {
     this.downloadNotice = text;
     this.downloadNoticeOk = ok;
+    this.downloadNoticeCardPath = cardPath;
     if (this.downloadNoticeTimer >= 0) {
       clearTimeout(this.downloadNoticeTimer);
     }
     this.downloadNoticeTimer = setTimeout(() => {
       this.downloadNoticeTimer = -1;
       this.downloadNotice = '';
+      this.downloadNoticeCardPath = '';
     }, 8000);
   }
 
@@ -11290,6 +11280,9 @@ struct Index {
     const label: string = name.length > 0 ? name : path.substring(path.lastIndexOf('/') + 1);
     this.hostDownloadBusy = true;
     this.downloadLabel = label;
+    this.downloadCardPath = path;
+    this.downloadNoticeCardPath = '';
+    this.downloadNotice = '';
     LinkLog.write('download', 'start ' + label + ' path=' + path);
     promptAction.showToast({ message: this.tr('正在下载') + ' ' + label + '…', duration: 2000 });
     let context: common.UIAbilityContext | undefined = undefined;
@@ -11304,19 +11297,21 @@ struct Index {
     }).then((uri: string) => {
       this.hostDownloadBusy = false;
       this.downloadLabel = '';
+      this.downloadCardPath = '';
       LinkLog.write('download', 'done uri=' + uri);
       if (uri.length === 0) {
-        this.showDownloadNotice(this.tr('已取消保存'), false);
+        this.showDownloadNotice(this.tr('已取消保存'), false, path);
         promptAction.showToast({ message: this.tr('已取消保存') });
         return;
       }
-      this.showDownloadNotice(this.tr('已保存到本机') + '：' + label + '\n' + uri, true);
+      this.showDownloadNotice(this.tr('已保存到本机') + '：' + label + '\n' + uri, true, path);
       promptAction.showToast({ message: this.tr('已保存到本机') + '\n' + label, duration: 3000 });
     }).catch((error: Error) => {
       this.hostDownloadBusy = false;
       this.downloadLabel = '';
+      this.downloadCardPath = '';
       LinkLog.write('download', 'failed ' + label + ': ' + errorMessage(error));
-      this.showDownloadNotice(this.tr('下载失败') + '：' + errorMessage(error), false);
+      this.showDownloadNotice(this.tr('下载失败') + '：' + errorMessage(error), false, path);
       promptAction.showToast({
         message: this.tr('下载失败') + '：' + errorMessage(error),
         duration: 4000

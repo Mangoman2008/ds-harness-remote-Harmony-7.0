@@ -465,6 +465,10 @@ struct Index {
   @State downloadLabel: string = '';
   /** 下载时连接断了、正在等重连。 */
   @State downloadWaitingUi: boolean = false;
+  /** 下载结果提示（成功/失败/取消），横幅里显示几秒再消失。 */
+  @State downloadNotice: string = '';
+  @State downloadNoticeOk: boolean = true;
+  private downloadNoticeTimer: number = -1;
   /** 3 秒没有新进展就判超时，别无限转圈。 */
   @State filePreviewStalled: boolean = false;
   private previewStallTimer: number = -1;
@@ -7329,9 +7333,6 @@ struct Index {
         this.SessionViewCards()
       }
 
-      // 文件下载进度横幅（下载中/等重连时贴在输入坞上方）
-      this.DownloadBanner()
-
       // 半折悬停（桌面立着那种）：输入坞限制在下半屏，上半留给消息，中间那道间隔就是铰链
       if (this.foldState === 'half') {
         Column() {
@@ -7377,6 +7378,24 @@ struct Index {
           .height(4)
           .color('#22D3EE')
           .backgroundColor('rgba(34,211,238,0.18)')
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+      .backgroundColor(this.pal().panel)
+      .borderRadius(14)
+      .border({ width: 1, color: this.pal().border })
+      .margin({ left: 10, right: 10, bottom: 6 })
+    } else if (this.downloadNotice.length > 0) {
+      Row({ space: 8 }) {
+        Text(this.downloadNoticeOk ? '✓' : '✗')
+          .fontSize(this.fs(12))
+          .fontColor(this.downloadNoticeOk ? '#34D399' : '#F85749')
+        Text(this.downloadNotice)
+          .fontSize(this.fs(11))
+          .fontColor(this.downloadNoticeOk ? '#34D399' : '#F85749')
+          .layoutWeight(1)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 8, bottom: 8 })
@@ -7820,6 +7839,8 @@ struct Index {
   @Builder
   ComposerDock() {
     Column() {
+      // 文件下载进度/结果横幅：放进输入坞 Column，保证贴在输入框上方可见
+      this.DownloadBanner()
       if (this.failedRows.length > 0) {
         this.FailedPromptDock()
       }
@@ -11233,6 +11254,19 @@ struct Index {
    * 按扩展名分流：文本/图片/PDF 才预览，Office 先探测主机能力，
    * 其它类型不读任何数据、只提示去电脑上打开。
    */
+  /** 下载结束后的横幅提示：停留 8 秒，成功绿色、失败红色（另有一条系统 toast）。 */
+  private showDownloadNotice(text: string, ok: boolean): void {
+    this.downloadNotice = text;
+    this.downloadNoticeOk = ok;
+    if (this.downloadNoticeTimer >= 0) {
+      clearTimeout(this.downloadNoticeTimer);
+    }
+    this.downloadNoticeTimer = setTimeout(() => {
+      this.downloadNoticeTimer = -1;
+      this.downloadNotice = '';
+    }, 8000);
+  }
+
   /** 文件卡「下载」：按块读回主机字节，再用系统保存面板存到本机。 */
   private downloadHostFile(path: string, name: string): void {
     if (this.hostDownloadBusy) {
@@ -11258,14 +11292,17 @@ struct Index {
       this.downloadLabel = '';
       LinkLog.write('download', 'done uri=' + uri);
       if (uri.length === 0) {
+        this.showDownloadNotice(this.tr('已取消保存'), false);
         promptAction.showToast({ message: this.tr('已取消保存') });
         return;
       }
+      this.showDownloadNotice(this.tr('已保存到本机') + '：' + label + '\n' + uri, true);
       promptAction.showToast({ message: this.tr('已保存到本机') + '\n' + label, duration: 3000 });
     }).catch((error: Error) => {
       this.hostDownloadBusy = false;
       this.downloadLabel = '';
       LinkLog.write('download', 'failed ' + label + ': ' + errorMessage(error));
+      this.showDownloadNotice(this.tr('下载失败') + '：' + errorMessage(error), false);
       promptAction.showToast({
         message: this.tr('下载失败') + '：' + errorMessage(error),
         duration: 4000

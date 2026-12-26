@@ -459,6 +459,8 @@ struct Index {
   @State filePreviewLoadingUi: boolean = false;
   @State filePreviewErrorUi: string = '';
   @State fileReadProgressUi: number = -1;
+  /** 文件下载进行中：同一时刻只允许一个，避免连点并发读把连接/超时搅乱。 */
+  private hostDownloadBusy: boolean = false;
   /** 3 秒没有新进展就判超时，别无限转圈。 */
   @State filePreviewStalled: boolean = false;
   private previewStallTimer: number = -1;
@@ -11184,17 +11186,34 @@ struct Index {
    */
   /** 文件卡「下载」：按块读回主机字节，再用系统保存面板存到本机。 */
   private downloadHostFile(path: string, name: string): void {
+    if (this.hostDownloadBusy) {
+      promptAction.showToast({ message: this.tr('正在下载，请稍候') });
+      return;
+    }
     const label: string = name.length > 0 ? name : path.substring(path.lastIndexOf('/') + 1);
+    this.hostDownloadBusy = true;
+    LinkLog.write('download', 'start ' + label + ' path=' + path);
     promptAction.showToast({ message: this.tr('正在下载') + ' ' + label + '…', duration: 2000 });
+    let context: common.UIAbilityContext | undefined = undefined;
+    try {
+      context = getContext(this) as common.UIAbilityContext;
+    } catch (error) {
+      context = undefined;
+    }
     this.runtime.downloadFileBuffer(path).then((buffer: ArrayBuffer) => {
-      return saveBufferToDocument(label, buffer);
+      LinkLog.write('download', 'read ' + label + ' bytes=' + buffer.byteLength);
+      return saveBufferToDocument(label, buffer, context);
     }).then((uri: string) => {
+      this.hostDownloadBusy = false;
+      LinkLog.write('download', 'done uri=' + uri);
       if (uri.length === 0) {
         promptAction.showToast({ message: this.tr('已取消保存') });
         return;
       }
       promptAction.showToast({ message: this.tr('已保存到本机') + '\n' + label, duration: 3000 });
     }).catch((error: Error) => {
+      this.hostDownloadBusy = false;
+      LinkLog.write('download', 'failed ' + label + ': ' + errorMessage(error));
       promptAction.showToast({
         message: this.tr('下载失败') + '：' + errorMessage(error),
         duration: 4000

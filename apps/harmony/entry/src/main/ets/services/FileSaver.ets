@@ -8,51 +8,58 @@
  * 系统不支持下载模式时退回默认保存面板（由用户选位置）。
  */
 import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
+import { common } from '@kit.AbilityKit';
 import { logWarn } from '../util/Log';
+import { LinkLog } from './LinkLog';
 
 /**
  * 保存字节。返回保存位置（文件路径或 URI）；用户取消返回空串。
  * 文件名由调用方给（带扩展名）。
  */
-export async function saveBufferToDocument(name: string, bytes: ArrayBuffer): Promise<string> {
+export async function saveBufferToDocument(name: string, bytes: ArrayBuffer,
+  context?: common.UIAbilityContext): Promise<string> {
   const safeName: string = name.length > 0 ? name : 'download.bin';
   // 1) 优先系统「下载」模式：直接落到系统下载目录，不弹选择界面
   try {
     const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
     options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
-    const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
+    const documentPicker: picker.DocumentViewPicker = context !== undefined
+      ? new picker.DocumentViewPicker(context) : new picker.DocumentViewPicker();
     const uris: string[] = await documentPicker.save(options);
+    LinkLog.write('download', 'DOWNLOAD save ok uris=' + (uris !== undefined ? JSON.stringify(uris) : 'undefined'));
     if (uris === undefined || uris.length === 0 || uris[0].length === 0) {
       // 用户取消：别再弹一次默认面板
       return '';
     }
     {
-      let dir: string = uris[0];
-      if (!dir.endsWith('/')) {
-        dir = dir + '/';
-      }
+      const dir: string = uris[0].endsWith('/') ? uris[0] : uris[0] + '/';
       let target: string = dir + safeName;
       try {
         target = new fileUri.FileUri(dir + encodeURIComponent(safeName)).path;
       } catch (error) {
         // URI 解析失败就按原样拼（多数文件名没有空格/特殊字符）
       }
+      LinkLog.write('download', 'target=' + target);
       const file = fileIo.openSync(target,
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       try {
-        fileIo.writeSync(file.fd, bytes);
+        const written: number = fileIo.writeSync(file.fd, bytes);
+        LinkLog.write('download', 'saved ' + written + ' / ' + bytes.byteLength + ' bytes -> ' + target);
       } finally {
         fileIo.closeSync(file);
       }
       return target;
     }
   } catch (error) {
+    LinkLog.write('download', 'DOWNLOAD mode failed: ' + (error instanceof Error ? error.message : String(error))
+      + ' code=' + (error as Record<string, Object>)['code']);
     logWarn('download-mode save failed, fallback to picker');
   }
   // 2) 退回默认保存面板：用户自己选位置
   const options2: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
   options2.newFileNames = [safeName];
-  const picker2: picker.DocumentViewPicker = new picker.DocumentViewPicker();
+  const picker2: picker.DocumentViewPicker = context !== undefined
+    ? new picker.DocumentViewPicker(context) : new picker.DocumentViewPicker();
   const uris2: string[] = await picker2.save(options2);
   if (uris2 === undefined || uris2.length === 0 || uris2[0].length === 0) {
     return '';

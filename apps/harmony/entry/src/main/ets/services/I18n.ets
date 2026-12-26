@@ -272,6 +272,7 @@ function buildEnglish(): Map<string, string> {
   map.set('助手回复', 'Assistant reply');
   map.set('图片加载中…', 'Loading image…');
   map.set('图片加载失败', 'Image failed to load');
+  map.set('正在下载，请稍候', 'Download in progress, please wait');
   map.set('下载', 'Download');
   map.set('正在下载', 'Downloading');
   map.set('已取消保存', 'Save cancelled');

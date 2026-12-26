@@ -4009,6 +4009,48 @@ export class AppRuntime {
     });
   }
 
+  /** 下载完成/失败的系统通知（通知栏）。不受「App 在后台」限制：用户明确要这条。 */
+  async notifyDownloadFinished(ok: boolean, name: string, detail: string): Promise<void> {
+    if (!this.notificationsEnabled) {
+      return;
+    }
+    const title: string = (ok ? 'DSH 远程 · 下载完成' : 'DSH 远程 · 下载失败')
+      + (name.length > 0 ? '：' + name : '');
+    const request: notificationManager.NotificationRequest = {
+      id: 3301,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: {
+          title: title,
+          text: detail
+        }
+      }
+    };
+    if (this.notifyBundleName.length > 0 && this.notifyAbilityName.length > 0) {
+      try {
+        const info: wantAgent.WantAgentInfo = {
+          wants: [{
+            bundleName: this.notifyBundleName,
+            abilityName: this.notifyAbilityName
+          }],
+          actionType: wantAgent.OperationType.START_ABILITY,
+          requestCode: 3301,
+          actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+        };
+        request.wantAgent = await wantAgent.getWantAgent(info);
+      } catch (error) {
+        logWarn('download notification wantAgent unavailable');
+      }
+    }
+    try {
+      await notificationManager.publish(request);
+      LinkLog.write('download', 'notice sent ' + name);
+    } catch (error) {
+      const failure: BusinessError = error as BusinessError;
+      LinkLog.write('download', 'notice failed code=' + failure.code);
+    }
+  }
+
   /** 读主机上的文件字节（不转文本），给 PDF 这类需要二进制的内容用。 */
   /** 这个扩展名是不是 Office 文档（主机侧渲染成 PDF 再看）。 */
   /** 文本预览最多读 512 KiB（超了只显示前缀）。 */
@@ -4119,6 +4161,8 @@ export class AppRuntime {
         out.set(got, offset);
         offset += got.length;
         this.fileReadProgress = offset / size;
+        KeepAlive.setDownloadProgress(path.substring(path.lastIndexOf('/') + 1),
+          this.fileReadProgress * 100);
         if (onProgress !== undefined) {
           onProgress(offset, size);
         }
@@ -4128,6 +4172,7 @@ export class AppRuntime {
     } finally {
       this.fileReadProgress = -1;
       this.fileDownloadWaiting = false;
+      KeepAlive.clearDownloadProgress();
       this.notify();
     }
   }

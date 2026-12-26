@@ -36,6 +36,8 @@ export class KeepAlive {
   private static capsuleVariant: number = 0;
   private static capsuleFailLogAt: number = 0;
   /** 临时插播一段（完成 / 需要确认）：期间胶囊固定显示这两行并带底色。 */
+  /** 文件下载进度（-1 = 没在下载）：实况窗 downloadTemplate 的进度值。 */
+  private static capsuleProgress: number = -1;
   private static overrideLines: string[] = [];
   private static overrideColor: string = '';
   private static overrideUntil: number = 0;
@@ -80,6 +82,22 @@ export class KeepAlive {
     if (KeepAlive.capsuleId > 0) {
       KeepAlive.publishCapsule();
     }
+  }
+
+  /**
+   * 文件下载进度 → 实况窗胶囊：标题「正在下载 NN%」、副文文件名，模板进度值同步。
+   * 只在长时任务（已连主机）在跑时生效；没胶囊就默默跳过。
+   */
+  static setDownloadProgress(name: string, percent: number): void {
+    const pct: number = Math.max(0, Math.min(100, Math.round(percent)));
+    KeepAlive.capsuleProgress = pct;
+    KeepAlive.pulseCapsule(['正在下载 ' + pct + '%', name], '#22D3EE', 0);
+  }
+
+  /** 下载结束（成功/失败都调）：清掉进度插播，回到常规轮播。 */
+  static clearDownloadProgress(): void {
+    KeepAlive.capsuleProgress = -1;
+    KeepAlive.clearCapsulePulse();
   }
 
   /** 撤掉插播，回到常规轮播。 */
@@ -132,6 +150,10 @@ export class KeepAlive {
     KeepAlive.capsuleOk = false;
     KeepAlive.capsuleId = 0;
     KeepAlive.capsuleIndex = 0;
+    KeepAlive.capsuleProgress = -1;
+    KeepAlive.overrideLines = [];
+    KeepAlive.overrideColor = '';
+    KeepAlive.overrideUntil = 0;
   }
 
   /**
@@ -245,7 +267,7 @@ export class KeepAlive {
         data: {
           title: title,
           fileName: detail,
-          progressValue: 0
+          progressValue: KeepAlive.capsuleProgress >= 0 ? KeepAlive.capsuleProgress : 0
         }
       }
     };

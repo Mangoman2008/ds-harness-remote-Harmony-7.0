@@ -11306,6 +11306,7 @@ struct Index {
       }
       this.showDownloadNotice(this.tr('已保存到本机') + '：' + label + '\n' + uri, true, path);
       promptAction.showToast({ message: this.tr('已保存到本机') + '\n' + label, duration: 3000 });
+      this.runtime.notifyDownloadFinished(true, label, uri).catch(() => undefined);
     }).catch((error: Error) => {
       this.hostDownloadBusy = false;
       this.downloadLabel = '';
@@ -11316,6 +11317,7 @@ struct Index {
         message: this.tr('下载失败') + '：' + errorMessage(error),
         duration: 4000
       });
+      this.runtime.notifyDownloadFinished(false, label, errorMessage(error)).catch(() => undefined);
     });
   }
 

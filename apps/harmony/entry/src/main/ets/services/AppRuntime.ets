@@ -4127,6 +4127,7 @@ export class AppRuntime {
       return out.buffer as ArrayBuffer;
     } finally {
       this.fileReadProgress = -1;
+      this.fileDownloadWaiting = false;
       this.notify();
     }
   }
@@ -4157,15 +4158,25 @@ export class AppRuntime {
     for (;;) {
       const harness: HarnessAlphaClient | undefined = this.harness;
       if (harness !== undefined && this.phase === PHASE_CHAT) {
+        this.fileDownloadWaiting = false;
         try {
           return await harness.readFileBytesRange(sessionId, path, offset, length);
         } catch (error) {
           if (!isTransportFailure(error)) {
+            this.fileDownloadWaiting = false;
+            this.notify();
             throw asError(error);
           }
+          this.fileDownloadWaiting = true;
+          this.notify();
         }
+      } else {
+        this.fileDownloadWaiting = true;
+        this.notify();
       }
       if (Date.now() >= deadline) {
+        this.fileDownloadWaiting = false;
+        this.notify();
         throw new Error('传输反复中断，下载已取消');
       }
       await delay(1000);
@@ -4176,6 +4187,8 @@ export class AppRuntime {
   static readonly FILE_PREVIEW_LIMIT: number = 64 * 1024 * 1024;
   /** 分块读取进度 0..1（-1 表示没在读）。 */
   fileReadProgress: number = -1;
+  /** 下载时连接断了、正在等重连（进度条上要显示这句话）。 */
+  fileDownloadWaiting: boolean = false;
 
   /**
    * 读主机文件的完整字节：走分块读取，大文件也能预览。

@@ -461,6 +461,10 @@ struct Index {
   @State fileReadProgressUi: number = -1;
   /** 文件下载进行中：同一时刻只允许一个，避免连点并发读把连接/超时搅乱。 */
   private hostDownloadBusy: boolean = false;
+  /** 正在下载的文件名（进度条横幅显示）；空串 = 没在下载。 */
+  @State downloadLabel: string = '';
+  /** 下载时连接断了、正在等重连。 */
+  @State downloadWaitingUi: boolean = false;
   /** 3 秒没有新进展就判超时，别无限转圈。 */
   @State filePreviewStalled: boolean = false;
   private previewStallTimer: number = -1;
@@ -1207,6 +1211,9 @@ struct Index {
     if (this.fileReadProgressUi !== rt.fileReadProgress) {
       this.fileReadProgressUi = rt.fileReadProgress;
       this.previewProgressAt = Date.now();
+    }
+    if (this.downloadWaitingUi !== rt.fileDownloadWaiting) {
+      this.downloadWaitingUi = rt.fileDownloadWaiting;
     }
   }
 
@@ -7322,6 +7329,9 @@ struct Index {
         this.SessionViewCards()
       }
 
+      // 文件下载进度横幅（下载中/等重连时贴在输入坞上方）
+      this.DownloadBanner()
+
       // 半折悬停（桌面立着那种）：输入坞限制在下半屏，上半留给消息，中间那道间隔就是铰链
       if (this.foldState === 'half') {
         Column() {
@@ -7336,6 +7346,45 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 文件下载进度条：贴在输入坞上方，下载期间一直可见（中继下要跑一分多钟，不能只靠一闪而过的 toast）。 */
+  @Builder
+  DownloadBanner() {
+    if (this.downloadLabel.length > 0 && (this.fileReadProgressUi >= 0 || this.downloadWaitingUi)) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color('#22D3EE')
+          Text(this.downloadWaitingUi
+            ? this.tr('连接中断，等待重连后继续') + '…'
+            : this.tr('正在下载') + ' ' + this.downloadLabel + ' ' + Math.round(Math.max(0, this.fileReadProgressUi) * 100) + '%')
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text2)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        Progress({
+          value: Math.round(Math.max(0, this.fileReadProgressUi) * 100),
+          total: 100,
+          type: ProgressType.Linear
+        })
+          .width('100%')
+          .height(4)
+          .color('#22D3EE')
+          .backgroundColor('rgba(34,211,238,0.18)')
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+      .backgroundColor(this.pal().panel)
+      .borderRadius(14)
+      .border({ width: 1, color: this.pal().border })
+      .margin({ left: 10, right: 10, bottom: 6 })
+    }
   }
 
   /** 底部输入坞：不再是整条玻璃，图片键、输入框、发送键各自一块玻璃，中间留缝。 */
@@ -11192,6 +11241,7 @@ struct Index {
     }
     const label: string = name.length > 0 ? name : path.substring(path.lastIndexOf('/') + 1);
     this.hostDownloadBusy = true;
+    this.downloadLabel = label;
     LinkLog.write('download', 'start ' + label + ' path=' + path);
     promptAction.showToast({ message: this.tr('正在下载') + ' ' + label + '…', duration: 2000 });
     let context: common.UIAbilityContext | undefined = undefined;
@@ -11205,6 +11255,7 @@ struct Index {
       return saveBufferToDocument(label, buffer, context);
     }).then((uri: string) => {
       this.hostDownloadBusy = false;
+      this.downloadLabel = '';
       LinkLog.write('download', 'done uri=' + uri);
       if (uri.length === 0) {
         promptAction.showToast({ message: this.tr('已取消保存') });
@@ -11213,6 +11264,7 @@ struct Index {
       promptAction.showToast({ message: this.tr('已保存到本机') + '\n' + label, duration: 3000 });
     }).catch((error: Error) => {
       this.hostDownloadBusy = false;
+      this.downloadLabel = '';
       LinkLog.write('download', 'failed ' + label + ': ' + errorMessage(error));
       promptAction.showToast({
         message: this.tr('下载失败') + '：' + errorMessage(error),

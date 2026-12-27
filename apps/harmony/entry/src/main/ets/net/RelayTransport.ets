@@ -1,7 +1,7 @@
 import { webSocket } from '@kit.NetworkKit';
 import { lanCooldownMs } from './LanRetryPolicy';
 import { buildControlFrameJson, buildRelayDataFrameJson, PROTOCOL_VERSION } from '../protocol/Protocol';
-import { asArray, asRecord, parseFrame, jsonStr, jsonNum, jsonValue, jsonStrArr, ParsedFrame } from '../protocol/Types';
+import { asArray, asRecord, parseFrame, jsonStr, jsonNum, jsonBool, jsonValue, jsonStrArr, ParsedFrame } from '../protocol/Types';
 import { toBase64Url, fromBase64Url } from '../crypto/Bytes';
 import { logInfo, logWarn, logError } from '../util/Log';
 import { RtcBridge } from '../services/RtcBridge';
@@ -257,6 +257,10 @@ export class RelayTransport {
   private serverHeartbeatMs: number = 25000;
   /** 服务端下发的直连回退预算（毫秒）；0 = 没下发，沿用本地默认值。 */
   private serverFallbackBudgetMs: number = 0;
+  /** 本次 hello.ack 协商后允许的传输列表；未完成 hello.ack 时为 undefined。 */
+  private negotiatedTransportsValue: string[] | undefined = undefined;
+  /** 服务端在 hello.ack 中是否允许 WebRTC（缺省视为 true）。 */
+  private serverWebRtcEnabled: boolean = true;
   private linkTimer: number = -1;
   private suspectLogged: boolean = false;
   /** 这次为什么没走直连（诊断面板与徽标提示用）；走成了就留空。 */
@@ -285,6 +289,8 @@ export class RelayTransport {
     this.attachAttempt = 0;
     this.closeVerdict = undefined;
     this.serverFallbackBudgetMs = 0;
+    this.negotiatedTransportsValue = undefined;
+    this.serverWebRtcEnabled = true;
     this.isUpgradedLegActive = undefined;
     return new Promise<void>((resolve, reject) => {
       this.connectResolve = resolve;
@@ -591,11 +597,42 @@ export class RelayTransport {
     }
     // 服务端下发了直连回退预算就按它等：无 TURN 的服务器给 3s，别自己固定等 12s。
     this.applyServerFallbackBudget(jsonValue(frame.payload, 'webrtcFallbackTimeoutMs'));
+    this.serverWebRtcEnabled = jsonBool(frame.payload, 'webrtcEnabled', true);
+    const preferred: string[] = [];
+    for (const transport of this.options.preferredTransports) {
+      if (transport !== 'relay' && !this.serverWebRtcEnabled) {
+        continue;
+      }
+      if (negotiated.includes('transport.' + transport)) {
+        preferred.push(transport);
+      }
+    }
+    if (preferred.length === 0) {
+      throw new Error('Server did not negotiate a supported transport capability');
+    }
+    this.negotiatedTransportsValue = preferred;
     const payload: Record<string, Object> = {
       'hostDeviceId': this.options.targetDeviceId,
-      'preferredTransports': this.options.preferredTransports
+      'preferredTransports': preferred
     };
     this.sendControl('connect.request', payload);
+  }
+
+  private effectivePreferredTransports(): string[] {
+    return this.negotiatedTransportsValue !== undefined
+      ? this.negotiatedTransportsValue
+      : this.options.preferredTransports;
+  }
+
+  /** 服务端与本次协商结果是否允许 WebRTC（含认证后带内升级）。 */
+  webRtcAllowed(): boolean {
+    if (!this.serverWebRtcEnabled) {
+      return false;
+    }
+    const transports: string[] = this.effectivePreferredTransports();
+    return transports.indexOf('lan') >= 0
+      || transports.indexOf('p2p') >= 0
+      || transports.indexOf('turn') >= 0;
   }
 
   /** 记下服务端下发的直连回退预算；字段缺失或非法时保留上一次的判定。 */
@@ -639,6 +676,14 @@ export class RelayTransport {
     // 数据面直接跑在 Control WS 上，那种情况下以前永远不会尝试直连。
     // relay-first（带内升级）时这里绝不发起 payload 级 RTC 协商：握手必须先在中继上
     // 完成，WebRTC 腿由 TransportUpgrader 在认证后独占协商，失败也只是继续用中继。
+    const lanRequested: boolean = this.options.preferredTransports.indexOf('lan') >= 0;
+    if (!this.webRtcAllowed()) {
+      if (this.lanSkipReasonValue.length === 0 && (lanRequested || !this.options.relayFirst)) {
+        this.lanSkipReasonValue = '服务器已禁用直连（仅中继）';
+      }
+      this.attachOrFinishRelay();
+      return;
+    }
     if (!this.options.relayFirst && this.startRtcAttempt()) {
       return;
     }
@@ -886,8 +931,11 @@ export class RelayTransport {
       return;
     }
     const selected: string = this.rtcTransport;
-    if (!this.options.preferredTransports.includes(selected) ||
-      (this.options.iceTransportPolicy === 'relay' && selected !== 'turn')) {
+    const allowed: string[] = this.effectivePreferredTransports();
+    const wireSelected: string = selected === 'lan' && !allowed.includes('lan') && allowed.includes('p2p')
+      ? 'p2p' : selected;
+    if (!this.webRtcAllowed() || !allowed.includes(wireSelected) ||
+      (this.options.iceTransportPolicy === 'relay' && wireSelected !== 'turn')) {
       this.fallBackToRelay('已选 ICE 路径不符合连接方式');
       return;
     }
@@ -903,8 +951,8 @@ export class RelayTransport {
     }
     lanFailureStreak = 0;
     lanCooldownUntil = 0;
-    logInfo('webrtc: 数据面路径=' + selected);
-    this.finishConnect(selected);
+    logInfo('webrtc: 数据面路径=' + wireSelected);
+    this.finishConnect(wireSelected);
   }
 
   /** WebRTC 没谈成：关掉 peer，回到中继数据面。 */
@@ -1038,7 +1086,7 @@ export class RelayTransport {
       }
       const payload: Record<string, Object> = {
         'hostDeviceId': this.options.targetDeviceId,
-        'preferredTransports': this.options.preferredTransports
+        'preferredTransports': this.effectivePreferredTransports()
       };
       try {
         this.sendControl('connect.request', payload);

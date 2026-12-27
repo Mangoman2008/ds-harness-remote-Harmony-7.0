@@ -48,7 +48,7 @@ import { KeepAlive } from './KeepAlive';
 import { keepQueuedUnlessHostSaysIn } from '../util/QueuedPrompts';
 
 // 首屏拉多少条历史：条数越多，主机经中继回放越久（更早的仍可 session/page 翻页）
-const INITIAL_HISTORY_COUNT: number = 30;
+const HISTORY_PAGE_SIZE: number = 64;
 // 最近看过的会话历史在内存里留几份，切回去可以立刻显示
 const HISTORY_CACHE_LIMIT: number = 8;
 
@@ -2696,7 +2696,7 @@ export class AppRuntime {
 
   /** 中继下首屏快照少拿几条，更早的历史靠 session/page 翻页补。 */
   private initialHistoryCount(): number {
-    return this.slowLink ? 12 : INITIAL_HISTORY_COUNT;
+    return this.slowLink ? 12 : HISTORY_PAGE_SIZE;
   }
 
   private transportLabelFor(relay: RelayTransport): string {
@@ -2983,7 +2983,9 @@ export class AppRuntime {
         return;
       }
       // ICE 体检只用于诊断，绝不能挡在连接主链路上（慢链路下单次 HTTP 可能几十秒）
-      this.probeIceConfig(relay, gatewayOrigin, attempt).catch(() => undefined);
+      if (relay.webRtcAllowed()) {
+        this.probeIceConfig(relay, gatewayOrigin, attempt).catch(() => undefined);
+      }
       this.setConnectStage('读取主机能力…');
       const gateway: RemoteGateway = new RemoteGateway(core);
       this.activeGateway = gateway;
@@ -3008,7 +3010,9 @@ export class AppRuntime {
       // 与主机并行协商 WebRTC 直连；切腿不重建 Noise、不重置订阅，失败就留在中继。
       const upgradeBridge: RtcBridge | undefined = this.rtcBridge;
       const upgradeCapable: boolean = features.capabilities.indexOf(TRANSPORT_UPGRADE_CAPABILITY) >= 0;
+      const serverWebRtcAllowed: boolean = relay.webRtcAllowed();
       if (HARMONY_LIVE_UPGRADE_ENABLED && plan !== undefined && plan.liveUpgrade
+        && serverWebRtcAllowed
         && relay.transportKind() === 'relay' && upgradeCapable && upgradeBridge !== undefined
         && !this.upgradeOnCooldown(deviceId)) {
         const bearer: string = this.netMonitor !== undefined ? this.netMonitor.type : 'unknown';
@@ -3064,6 +3068,8 @@ export class AppRuntime {
           discardStaleAttempt();
           return;
         }
+      } else if (HARMONY_LIVE_UPGRADE_ENABLED && plan !== undefined && plan.liveUpgrade && !serverWebRtcAllowed) {
+        logInfo('server disabled WebRTC; skipping in-band upgrade');
       } else if (HARMONY_LIVE_UPGRADE_ENABLED && plan !== undefined && plan.liveUpgrade && !upgradeCapable) {
         // 老 Host 不认升级：relay-first 下没有 pre-auth 直连可回落，保持中继数据面。
         logInfo('host does not advertise ' + TRANSPORT_UPGRADE_CAPABILITY + '; staying on relay');
@@ -5260,7 +5266,7 @@ export class AppRuntime {
     this.loadingOlderHistory = true;
     this.notify();
     try {
-      const page: HistoryPage = await harness.sessionPage(sessionId, before, INITIAL_HISTORY_COUNT);
+      const page: HistoryPage = await harness.sessionPage(sessionId, before, HISTORY_PAGE_SIZE);
       if (this.currentSessionId !== sessionId) {
         return;
       }

@@ -23,7 +23,7 @@ import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { DshWebLan } from '../net/DshWebLan';
 import { BotApi, BotApprovalRow, BotCardRow, BotConnectorRow, BotNotice, BotQuestionRow, BotRow,
   BotSecretRow, BotTeam, BotViewRow, parseBotConnectors,
-  parseBotNotices, parseBotRows, parseBotTeam, botRowKey } from '../net/BotApi';
+  parseBotNotices, parseBotRows, parseBotTeam, botRowKey, isBotTaskFinished } from '../net/BotApi';
 import { PickedImage } from './ImagePicker';
 import { DshWebGrant } from '../net/DshWebGrant';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
@@ -1141,7 +1141,9 @@ export class AppRuntime {
     this.botClient()?.state().then((team: BotTeam) => {
       LinkLog.write('bot', '自检 bots=' + team.bots.length + ' rooms=' + team.rooms.length
         + ' approvals=' + team.approvals.length + ' questions=' + team.questions.length
-        + ' views=' + team.views.length + ' tasks=' + team.tasks.length);
+        + ' views=' + team.views.length + ' tasks=' + team.tasks.length
+        + ' running=' + (team.workBots.length + team.workAgents.length
+          + Object.keys(team.workRooms).length) + ' turns=' + Object.keys(team.turns).length);
     }).catch((error: Object) => {
       LinkLog.write('bot', '自检失败 ' + errorMessage(error));
     });
@@ -2265,9 +2267,22 @@ export class AppRuntime {
     }
   }
 
-  /** 跑着的活（任务胶囊用）。 */
+  /**
+   * 跑着的活（任务胶囊用）。
+   * DS-Bot 0.4 的 state 里没有顶层 tasks：正在跑的是 state.work.bots / agents / rooms；
+   * 旧版才用顶层 tasks。都拿不到时退回 state.work.turns 的会话数。
+   */
   botTaskCount(): number {
-    return this.botTeam.tasks.length;
+    const team: BotTeam = this.botTeam;
+    let count: number = team.workBots.length + team.workAgents.length;
+    const roomIds: string[] = Object.keys(team.workRooms);
+    for (const roomId of roomIds) {
+      count += team.workRooms[roomId];
+    }
+    if (count === 0) {
+      count = Object.keys(team.turns).length;
+    }
+    return count;
   }
 
   /**
@@ -2282,7 +2297,7 @@ export class AppRuntime {
       }
     }
     for (const task of this.botTeam.tasks) {
-      if (task.botId.length === 0) {
+      if (task.botId.length === 0 || isBotTaskFinished(task.phase)) {
         continue;
       }
       for (const bot of this.botTeam.bots) {

@@ -13810,7 +13810,9 @@ struct Index {
     if (this.botTaskCountUi > 0 || this.botRunningUi) {
       Row({ space: 8 }) {
         LoadingProgress().width(12).height(12).color('#22D3EE')
-        Text(this.tr('运行中') + ' · ' + this.botTaskCountUi + this.tr(' 个任务'))
+        Text(this.botTaskCountUi > 0
+          ? this.tr('运行中') + ' · ' + this.botTaskCountUi + this.tr(' 个任务')
+          : this.tr('运行中'))
           .fontSize(this.fs(11))
           .fontColor('#22D3EE')
           .layoutWeight(1)

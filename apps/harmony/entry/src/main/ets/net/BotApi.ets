@@ -160,6 +160,16 @@ export class BotTeam {
    * Bot 私聊的 `chat` 不返回 running，只能靠它判断「这个会话正在跑」。
    */
   turns: Record<string, number> = {};
+  /**
+   * DS-Bot 0.4 的「正在干活」视图（state.work）：
+   *  - bots：botId 列表，有 turn 在跑的 Bot
+   *  - agents：agentId 列表，有 turn 在跑的 DSH Agent
+   *  - rooms：roomId → 正在跑的成员数
+   * 旧版 state 才有顶层 tasks；0.4 起 tasks 拆到每个 bot / 每个 room 里。
+   */
+  workBots: string[] = [];
+  workAgents: string[] = [];
+  workRooms: Record<string, number> = {};
 }
 
 const BOT_TIMEOUT_MS: number = 30000;
@@ -464,12 +474,41 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       team.turns[key] = jsonNum(turns, key, 0);
     }
   }
+  if (stateWork !== undefined) {
+    const runningBots: Record<string, Object> | undefined = asRecord(stateWork['bots']);
+    if (runningBots !== undefined) {
+      team.workBots = Object.keys(runningBots);
+    }
+    const runningAgents: Record<string, Object> | undefined = asRecord(stateWork['agents']);
+    if (runningAgents !== undefined) {
+      team.workAgents = Object.keys(runningAgents);
+    }
+    const runningRooms: Record<string, Object> | undefined = asRecord(stateWork['rooms']);
+    if (runningRooms !== undefined) {
+      for (const key of Object.keys(runningRooms)) {
+        const list: Object[] | undefined = asArray(runningRooms[key]);
+        team.workRooms[key] = list !== undefined
+          ? list.length : (asRecord(runningRooms[key]) !== undefined ? 1 : 0);
+      }
+    }
+  }
   const bots: Object[] | undefined = asArray(value['bots']);
   if (bots !== undefined) {
     for (const item of bots) {
       const card: BotCardRow | undefined = parseBotCard(item);
       if (card !== undefined) {
         team.bots.push(card);
+        // DS-Bot 0.4：每个 Bot 的任务挂在 bots[].tasks（协调层的 task works，含历史）
+        const botRow: Record<string, Object> | undefined = asRecord(item);
+        const botTasks: Object[] | undefined = botRow === undefined ? undefined : asArray(botRow['tasks']);
+        if (botTasks !== undefined) {
+          for (const raw of botTasks) {
+            const task: BotTaskRow | undefined = parseBotTask(raw, card.id, '');
+            if (task !== undefined) {
+              team.tasks.push(task);
+            }
+          }
+        }
       }
     }
   }
@@ -480,6 +519,31 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       if (card !== undefined) {
         card.kind = 'room';
         team.rooms.push(card);
+        // 群聊任务板：rooms[].tasks 是 { taskId: { goal, status, botId, startedAt, ... } }（也可能是数组）
+        const roomRow: Record<string, Object> | undefined = asRecord(item);
+        const rawRoomTasks: Object | undefined = roomRow === undefined ? undefined : roomRow['tasks'];
+        const roomTaskList: Object[] | undefined = asArray(rawRoomTasks);
+        if (roomTaskList !== undefined) {
+          for (const raw of roomTaskList) {
+            const task: BotTaskRow | undefined = parseBotTask(raw, '', card.id);
+            if (task !== undefined) {
+              team.tasks.push(task);
+            }
+          }
+        } else {
+          const roomTaskMap: Record<string, Object> | undefined = asRecord(rawRoomTasks);
+          if (roomTaskMap !== undefined) {
+            for (const key of Object.keys(roomTaskMap)) {
+              const task: BotTaskRow | undefined = parseBotTask(roomTaskMap[key], '', card.id);
+              if (task !== undefined) {
+                if (task.id.length === 0) {
+                  task.id = key;
+                }
+                team.tasks.push(task);
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -596,25 +660,56 @@ export function parseBotTeam(value: Record<string, Object>): BotTeam {
       team.views.push(one);
     }
   }
+  // 旧版 state 顶层 tasks（0.4 起已拆到 bots/rooms，这里只是向后兼容）
   const tasks: Object[] | undefined = asArray(value['tasks']);
   if (tasks !== undefined) {
     for (const item of tasks) {
-      const row: Record<string, Object> | undefined = asRecord(item);
-      if (row === undefined) {
-        continue;
+      const task: BotTaskRow | undefined = parseBotTask(item, '', '');
+      if (task !== undefined) {
+        team.tasks.push(task);
       }
-      const task: BotTaskRow = new BotTaskRow();
-      task.id = jsonStr(row, 'id', '');
-      task.botId = jsonStr(row, 'botId', '');
-      task.roomId = jsonStr(row, 'roomId', '');
-      task.name = jsonStr(row, 'name', '');
-      task.phase = jsonStr(row, 'phase', '');
-      task.text = jsonStr(row, 'text', '');
-      task.startedAt = jsonNum(row, 'startedAt', 0);
-      team.tasks.push(task);
     }
   }
+  // 同一个任务可能同时出现在顶层和 bots[].tasks：按 id 去重
+  const seenTaskIds: Set<string> = new Set<string>();
+  const uniqueTasks: BotTaskRow[] = [];
+  for (const task of team.tasks) {
+    if (task.id.length > 0) {
+      if (seenTaskIds.has(task.id)) {
+        continue;
+      }
+      seenTaskIds.add(task.id);
+    }
+    uniqueTasks.push(task);
+  }
+  team.tasks = uniqueTasks;
   return team;
+}
+
+/** 一条 Bot / 群聊任务。DS-Bot 0.4 用 title/status/brief，旧版用 name/phase/text。 */
+function parseBotTask(value: Object, botId: string, roomId: string): BotTaskRow | undefined {
+  const row: Record<string, Object> | undefined = asRecord(value);
+  if (row === undefined) {
+    return undefined;
+  }
+  const task: BotTaskRow = new BotTaskRow();
+  task.id = jsonStr(row, 'id', '');
+  task.botId = jsonStr(row, 'botId', botId);
+  task.roomId = jsonStr(row, 'roomId', roomId);
+  task.name = jsonStr(row, 'title', jsonStr(row, 'goal', jsonStr(row, 'name', '')));
+  task.phase = jsonStr(row, 'status', jsonStr(row, 'phase', ''));
+  task.text = jsonStr(row, 'brief', jsonStr(row, 'progress',
+    jsonStr(row, 'summary', jsonStr(row, 'text', ''))));
+  task.startedAt = jsonNum(row, 'startedAt', 0);
+  return task;
+}
+
+/** 任务状态是否已经结束（完成/取消/失败/停止）。只有没结束的才在任务胶囊里算「在跑」。 */
+export function isBotTaskFinished(phase: string): boolean {
+  const status: string = phase.toLowerCase();
+  return status === 'completed' || status === 'complete' || status === 'done'
+    || status === 'cancelled' || status === 'canceled' || status === 'failed'
+    || status === 'stopped' || status === 'interrupted' || status === 'error';
 }
 
 /** `chat` / `room-chat` 的 items → 统一的行。 */

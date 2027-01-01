@@ -2,10 +2,8 @@
  * 服务卡片界面：最近会话名 + 待确认 / 生成中 / 连接状态。
  * 数据通过 formBindingData 注入 LocalStorage，用 @LocalStorageProp 读取。
  *
- * 交互（postCardAction）：
- * - 点标题/状态：打开 App 并回到对应会话（有待确认就先去待确认那条）
- * - 「新建」：打开 App 的选工作区弹层
- * - 「刷新」：给卡片扩展发 message，立刻重读摘要（不用等 30 分钟定时）
+ * 小尺寸（2×2）下第一版文字被挤出右边界，这里收紧字号/间距并把「刷新/新建」并到状态行；
+ * 整张卡片可点（根 Column），带自己 onClick 的入口用 card-* id 标记，根点击会跳过它们。
  */
 let storage: LocalStorage = new LocalStorage();
 
@@ -42,35 +40,39 @@ struct SessionCard {
     });
   }
 
+  private statusText(): string {
+    if (this.pending > 0) {
+      return '待确认 ' + this.pending;
+    }
+    return this.generating > 0 ? '生成中' : '空闲';
+  }
+
+  private statusAction(): string {
+    return this.pending > 0 ? 'pending' : 'open';
+  }
+
   build() {
-    Column({ space: 6 }) {
-      Row({ space: 6 }) {
+    Column({ space: 4 }) {
+      Row({ space: 4 }) {
         Text('DSH 远程')
           .id('card-open')
-          .fontSize(13)
+          .fontSize(11)
           .fontWeight(FontWeight.Bold)
           .fontColor('#22D3EE')
-          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
           .onClick(() => {
             this.openCard('open');
           })
-        Blank()
-        Text('刷新')
-          .id('card-refresh')
-          .fontSize(11)
-          .fontColor('#7DD3FC')
-          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .onClick(() => {
-            this.refreshCard();
-          })
-        Text(this.connected > 0 ? '已连接' : '未连接')
-          .fontSize(11)
+        Text(this.connected > 0 ? '在线' : '离线')
+          .fontSize(10)
           .fontColor(this.connected > 0 ? '#34D399' : '#94A3B8')
       }
       .width('100%')
       Text(this.title)
         .id('card-open')
-        .fontSize(15)
+        .fontSize(12)
         .fontColor('#F2F4FA')
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -78,29 +80,31 @@ struct SessionCard {
         .onClick(() => {
           this.openCard('open');
         })
-      Row({ space: 10 }) {
-        Text(this.pending > 0 ? '待确认 ' + this.pending : '无待确认')
-          .id('card-pending')
-          .fontSize(12)
-          .fontColor(this.pending > 0 ? '#F5B93F' : '#94A3B8')
+      Row({ space: 4 }) {
+        Text(this.statusText())
+          .id('card-status')
+          .fontSize(10)
+          .fontColor(this.pending > 0 ? '#F5B93F' : (this.generating > 0 ? '#22D3EE' : '#94A3B8'))
+          .maxLines(1)
+          .layoutWeight(1)
           .onClick(() => {
-            this.openCard('pending');
+            this.openCard(this.statusAction());
           })
-        Text(this.generating > 0 ? '生成中' : '空闲')
-          .id('card-open')
-          .fontSize(12)
-          .fontColor(this.generating > 0 ? '#22D3EE' : '#94A3B8')
+        Text('刷新')
+          .id('card-refresh')
+          .fontSize(10)
+          .fontColor('#7DD3FC')
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .onClick(() => {
-            this.openCard('open');
+            this.refreshCard();
           })
-        Blank()
         Text('新建')
           .id('card-new')
-          .fontSize(12)
+          .fontSize(10)
           .fontColor('#22D3EE')
-          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .backgroundColor('rgba(34,211,238,0.12)')
-          .borderRadius(8)
+          .borderRadius(6)
           .onClick(() => {
             this.openCard('new');
           })
@@ -109,15 +113,17 @@ struct SessionCard {
     }
     .width('100%')
     .height('100%')
-    .padding(14)
+    .padding(10)
     .backgroundColor('#0B1220')
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
+    .justifyContent(FlexAlign.Center)
     .onClick((event: ClickEvent) => {
-      // 整张卡片可点：打开主程序。子组件里带自己 onClick 的功能入口（刷新/新建/待确认/打开）
-      // 已用 card-* id 标记，这里跳过，避免和它们抢动作（有的版本 onClick 会冒泡到父组件）。
+      // 整张卡片可点：打开主程序。带自己 onClick 的功能入口已用 card-* id 标记，这里跳过，
+      // 避免和它们抢动作（有的 ArkUI 版本 onClick 会冒泡到父组件）。
       const id: string = event.target.id !== undefined ? event.target.id : '';
-      if (id === 'card-refresh' || id === 'card-new' || id === 'card-pending' || id === 'card-open') {
+      if (id === 'card-refresh' || id === 'card-new' || id === 'card-pending'
+        || id === 'card-open' || id === 'card-status') {
         return;
       }
       this.openCard('open');

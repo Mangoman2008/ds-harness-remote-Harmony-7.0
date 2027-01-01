@@ -8067,9 +8067,10 @@ struct Index {
                 .color('#22D3EE')
             } else {
               Image($r('app.media.ic_image'))
-                .width(20)
-                .height(20)
+                .width(this.fs(18))
+                .height(this.fs(18))
                 .fillColor(this.pal().text2)
+                .objectFit(ImageFit.Contain)
             }
           }
           .width(this.compactDock() ? 40 : 46)
@@ -8117,14 +8118,21 @@ struct Index {
           })
           .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
+          .shadow({ radius: 0,
+            color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
+            offsetX: 0, offsetY: 6 })
+          .clip(true)
+          .onTouch((event: TouchEvent) => {
+            this.trackDockLight(event);
+          })
           .onClick(() => {
             this.attachFile();
           })
           // 提示词库入口：和图片键同规格的小圆玻璃
           Row() {
             Image($r('app.media.ic_prompt'))
-              .width(this.fs(17))
-              .height(this.fs(17))
+              .width(this.fs(18))
+              .height(this.fs(18))
               .fillColor(this.pal().text2)
               .objectFit(ImageFit.Contain)
           }
@@ -8141,6 +8149,13 @@ struct Index {
           })
           .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
+          .shadow({ radius: 0,
+            color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
+            offsetX: 0, offsetY: 6 })
+          .clip(true)
+          .onTouch((event: TouchEvent) => {
+            this.trackDockLight(event);
+          })
           .onClick(() => {
             // 一键出「写作辅助」面板：提示词库 / 全屏编辑（长按在鼠标与触控下都不稳，已弃用）
             this.writingMenuOpen = true;
@@ -8149,8 +8164,8 @@ struct Index {
           if (!this.compactDock()) {
           Row() {
             Image($r('app.media.ic_expand'))
-              .width(this.fs(16))
-              .height(this.fs(16))
+              .width(this.fs(18))
+              .height(this.fs(18))
               .fillColor(this.pal().text2)
               .objectFit(ImageFit.Contain)
           }
@@ -8167,6 +8182,13 @@ struct Index {
           })
           .border({ width: 0,
             color: this.isDarkUi ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)' })
+          .shadow({ radius: 0,
+            color: this.isDarkUi ? 'rgba(0,0,0,0.50)' : 'rgba(31,45,90,0.22)',
+            offsetX: 0, offsetY: 6 })
+          .clip(true)
+          .onTouch((event: TouchEvent) => {
+            this.trackDockLight(event);
+          })
           .onClick(() => {
             this.composerExpanded = true;
           })

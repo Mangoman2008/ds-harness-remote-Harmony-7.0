@@ -5,9 +5,6 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { getAppRuntime } from '../services/AppRuntime';
 import { KeepAlive } from '../services/KeepAlive';
 import { LinkLog } from '../services/LinkLog';
-import { systemShare } from '@kit.ShareKit';
-import { ExternalInput } from '../services/AppRuntime';
-import { inputFromSharedData } from '../services/ExternalContent';
 
 const DOMAIN = 0x0000;
 const BG_DARK = '#070B16';
@@ -40,23 +37,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   private consumeAttentionWant(want: Want): void {
-    // 系统「分享到 DSH Remote」：解析分享数据（文本/图片/文件）交给运行时。
-    if (want.action === 'ohos.want.action.sendData') {
-      this.consumeShareWant(want);
-    }
     const params: Record<string, Object> | undefined = want.parameters;
     if (params === undefined) {
       return;
-    }
-    // 桌面快捷方式（shortcuts_config.json）：新建会话 / 跳到待确认会话
-    const shortcut: Object | undefined = params['dshShortcut'];
-    if (shortcut !== undefined && shortcut !== null) {
-      const action: string = String(shortcut);
-      if (action === 'new') {
-        getAppRuntime().requestNewSession();
-      } else if (action === 'pending') {
-        getAppRuntime().requestAttentionOpen();
-      }
     }
     // 从另一台设备流转过来：want 里带着主机 + 会话，交给运行时去连
     getAppRuntime().applyHandoff(params);
@@ -69,20 +52,6 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     getAppRuntime().requestOpenSession(sessionId);
-  }
-
-  /** Share Kit 分享进来的内容：读成文本/图片/文件，等聊天页接管。 */
-  private consumeShareWant(want: Want): void {
-    systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
-      return inputFromSharedData(data);
-    }).then((input: ExternalInput) => {
-      if (input.text.length === 0 && input.images.length === 0 && input.files.length === 0) {
-        return;
-      }
-      getAppRuntime().pushExternalInput(input);
-      LinkLog.write('life', '接收分享：文本 ' + input.text.length + ' 字 / 图片 ' + input.images.length
-        + ' 张 / 文件 ' + input.files.length + ' 个');
-    }).catch(() => undefined);
   }
 
   /**

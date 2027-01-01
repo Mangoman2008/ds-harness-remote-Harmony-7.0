@@ -102,13 +102,6 @@ class QueuedSend {
   at: number = 0;
 }
 
-/** 外部送进来的内容（系统分享、拖拽等）：文本进输入框，图片/文件进待发送区。 */
-export class ExternalInput {
-  text: string = '';
-  images: PickedImage[] = [];
-  files: PickedFile[] = [];
-}
-
 /** One rendered question inside a `question` chat card. */
 export class ChatQuestion {
   id: string = '';
@@ -697,13 +690,6 @@ export class AppRuntime {
   notificationLastError: string = '';
   /** 通知点进来要打开的会话：EntryAbility 拿到 want 参数先放这儿，界面切过去后清掉。 */
   private pendingOpenSessionId: string = '';
-  /** 外部送进来的内容（分享/拖拽）：界面在聊天页时取走。 */
-  private pendingExternalInput: ExternalInput = new ExternalInput();
-  /** 快捷方式「新建会话」/「待确认」的待办标记（等连上并进聊天页再处理）。 */
-  private pendingNewSessionRequest: boolean = false;
-  private pendingAttentionRequest: boolean = false;
-  /** 服务卡片的摘要文件写入防抖计时器。 */
-  private formSummaryTimer: number = -1;
   appBackground: boolean = false;
   /** 系统网络是否可用（断网时立刻把 UI 变灰，而不是等 socket 自己断）。 */
   networkOnline: boolean = true;
@@ -735,47 +721,9 @@ export class AppRuntime {
   notify(): void {
     // 通知前按状态收敛一次轮询（断线/离开会话页自动停，回来自动恢复）
     this.ensureBotPolling();
-    this.scheduleFormSummary();
     const callback: (() => void) | undefined = this.onUiUpdate;
     if (callback !== undefined) {
       callback();
-    }
-  }
-
-  /**
-   * 服务卡片数据：把「连接/会话/待确认/生成中」摘要写到沙箱文件，FormExtensionAbility
-   * 定时刷新时读它（卡片进程与 UI 进程不共享内存，文件是最简单的桥）。
-   */
-  private scheduleFormSummary(): void {
-    if (this.filesDir.length === 0 || this.formSummaryTimer >= 0) {
-      return;
-    }
-    this.formSummaryTimer = setTimeout(() => {
-      this.formSummaryTimer = -1;
-      this.writeFormSummary();
-    }, 800);
-  }
-
-  private writeFormSummary(): void {
-    try {
-      const pending: number = this.pendingInteractions.size;
-      const record: Record<string, Object> = {
-        'title': this.currentSessionTitle.length > 0 ? this.currentSessionTitle
-          : (this.connectedHostName.length > 0 ? this.connectedHostName : 'DSH 远程'),
-        'pending': pending,
-        'generating': this.generating ? 1 : 0,
-        'connected': this.core !== undefined ? 1 : 0,
-        'updated': Date.now()
-      };
-      const file = fileIo.openSync(this.filesDir + '/form_summary.json',
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-      try {
-        fileIo.writeSync(file.fd, JSON.stringify(record));
-      } finally {
-        fileIo.closeSync(file);
-      }
-    } catch (error) {
-      // 卡片是附属功能，写失败不影响主流程
     }
   }
 
@@ -9362,70 +9310,6 @@ export class AppRuntime {
     }
     this.pendingOpenSessionId = sessionId;
     this.notify();
-  }
-
-  /** 系统分享 / 拖拽送来的内容先攒着（多次会合并），聊天页同步时取走。 */
-  pushExternalInput(input: ExternalInput): void {
-    if (input.text.length > 0) {
-      this.pendingExternalInput.text = this.pendingExternalInput.text.length > 0
-        ? this.pendingExternalInput.text + '\n' + input.text : input.text;
-    }
-    if (input.images.length > 0) {
-      this.pendingExternalInput.images = this.pendingExternalInput.images.concat(input.images);
-    }
-    if (input.files.length > 0) {
-      this.pendingExternalInput.files = this.pendingExternalInput.files.concat(input.files);
-    }
-    this.notify();
-  }
-
-  hasExternalInput(): boolean {
-    return this.pendingExternalInput.text.length > 0 || this.pendingExternalInput.images.length > 0
-      || this.pendingExternalInput.files.length > 0;
-  }
-
-  /** 取走外部内容（取完即清）。 */
-  consumeExternalInput(): ExternalInput {
-    const taken: ExternalInput = this.pendingExternalInput;
-    this.pendingExternalInput = new ExternalInput();
-    return taken;
-  }
-
-  /** 快捷方式「新建会话」。 */
-  requestNewSession(): void {
-    this.pendingNewSessionRequest = true;
-    this.notify();
-  }
-
-  consumeNewSessionRequest(): boolean {
-    const flag: boolean = this.pendingNewSessionRequest;
-    this.pendingNewSessionRequest = false;
-    return flag;
-  }
-
-  /** 快捷方式「待确认」：等收到待确认交互再跳过去（冷启动时交互还没到）。 */
-  requestAttentionOpen(): void {
-    this.pendingAttentionRequest = true;
-    this.notify();
-  }
-
-  /** 有待确认交互就返回其中一条的 sessionId 并清掉请求；没有就返回空串（下次再看）。 */
-  consumePendingAttentionOpen(): string {
-    if (!this.pendingAttentionRequest) {
-      return '';
-    }
-    let sessionId: string = '';
-    this.pendingInteractions.forEach((pending: PendingInteraction) => {
-      if (sessionId.length > 0) {
-        return;
-      }
-      sessionId = jsonStr(pending.frame.payload, 'sessionId', '');
-    });
-    if (sessionId.length === 0) {
-      return '';
-    }
-    this.pendingAttentionRequest = false;
-    return sessionId;
   }
 
   /** 取一次待打开的会话（取完即清，避免重复跳转）。 */

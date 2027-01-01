@@ -1193,11 +1193,10 @@ struct Index {
       if (attention.length > 0 && attention !== this.currentSessionId) {
         this.runtime.openSession(attention).catch(() => undefined);
       }
-      // 和界面上的「＋ 新建」保持一致：先开选工作区的弹层（不能拿空 cwd 直接建会话，
-      // 主机拒绝用户主目录当工作区）。忙（加载会话中）时先不取走，等空闲再开——冷启动
-      // 时快捷方式恰好赶上加载，取走就丢了。
-      if (!this.busy && this.runtime.consumeNewSessionRequest()) {
-        this.openNewSessionSheet();
+      // 无论忙不忙都先把请求取走：忙的时候丢掉（否则闲下来会突然新建一个会话）
+      const wantNew: boolean = this.runtime.consumeNewSessionRequest();
+      if (wantNew && !this.busy) {
+        this.runtime.createNewSession().catch(() => undefined);
       }
     }
     this.switchingServer = this.runtime.switchingServer;

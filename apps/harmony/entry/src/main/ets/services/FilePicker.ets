@@ -72,6 +72,15 @@ export async function pickFiles(maxCount: number): Promise<FilePickOutcome> {
   return outcome;
 }
 
+/**
+ * 从外部给的 URI（系统分享 / 拖拽的临时授权 URI）读一条文件进待发送区；
+ * 超限/读不到返回 undefined（同 picker 的跳过规则）。
+ */
+export function pickedFileFromUri(uri: string): PickedFile | undefined {
+  const result: PickReadResult = readPickedFile(uri);
+  return result.picked;
+}
+
 /** `readPickedFile` 的结果：要么拿到文件，要么是带原因和大小、可以直接拿来提示用户的 skip。 */
 class PickReadResult {
   picked: PickedFile | undefined = undefined;

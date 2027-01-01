@@ -259,6 +259,7 @@ function buildEnglish(): Map<string, string> {
   map.set('拒绝', 'Reject');
   map.set('可多选', 'multi-select');
   map.set('提交回答', 'Submit answer');
+  map.set('已收到分享/拖入的内容', 'Received shared/dropped content');
   map.set('补充你的回答…', 'Add your own answer…');
   map.set('下一步', 'Next');
   map.set('上一题', 'Previous');

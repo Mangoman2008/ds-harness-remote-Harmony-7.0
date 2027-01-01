@@ -7,10 +7,10 @@ import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { common, Want } from '@kit.AbilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
-import { uniformTypeDescriptor as utd } from '@kit.ArkData';
+import { uniformTypeDescriptor as utd, unifiedDataChannel } from '@kit.ArkData';
 import { AppRuntime, ChatItem, ChatQuestion, DEFAULT_SERVER_URL, DEFAULT_ACCOUNT, PHASE_BOOT, PHASE_CHAT,
   PHASE_CONNECTING, PHASE_DEVICES, PHASE_SETUP, ModelOption, SlashCommand,
-  getAppRuntime, errorMessage, maskSecrets, FailedPromptRow } from '../services/AppRuntime';
+  getAppRuntime, errorMessage, maskSecrets, FailedPromptRow, ExternalInput } from '../services/AppRuntime';
 import { RemoteHostDevice } from '../model/Types';
 import { DirectoryEntry, HarnessWorkspace } from '../net/HarnessClient';
 import { HostPluginBundle, HostPluginRow } from '../net/PluginInventory';
@@ -29,6 +29,7 @@ import { saveBufferToDocument } from '../services/FileSaver';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
 import { logWarn } from '../util/Log';
+import { inputFromUnifiedData } from '../services/ExternalContent';
 import { PetAnim, PetPack } from '../services/PetPack';
 import { LinkLog } from '../services/LinkLog';
 import { ZipEntry, ZipListing, listZip, zipSizeText } from '../services/ZipArchive';
@@ -1162,6 +1163,43 @@ struct Index {
         }
       }
     }
+    // 系统分享 / 拖拽送来的内容：文本接进输入框，图片和文件挂到待发送区。
+    // 只有进到聊天页才取走（设备页时先留着，等连上再处理）。
+    if (this.phase === PHASE_CHAT && this.runtime.hasExternalInput()) {
+      const external: ExternalInput = this.runtime.consumeExternalInput();
+      if (external.text.length > 0) {
+        this.promptInput = this.promptInput.length > 0 ? this.promptInput + '\n' + external.text : external.text;
+        this.runtime.saveDraft(this.currentSessionId, this.promptInput);
+      }
+      if (external.images.length > 0) {
+        this.appendPendingImages(external.images);
+      }
+      if (external.files.length > 0) {
+        // 文件要先传给主机拿回执（和文件选择器同一条上传路径）
+        for (const file of external.files) {
+          this.runtime.uploadFile(file).then((part: PromptFilePart) => {
+            this.pendingFiles = this.pendingFiles.concat([part]);
+          }).catch((error: Error) => {
+            this.errorMsg = this.tr('文件上传失败：') + error.message;
+            promptAction.showToast({ message: this.tr('文件上传失败') });
+          });
+        }
+      }
+      promptAction.showToast({ message: this.tr('已收到分享/拖入的内容') });
+    }
+    // 快捷方式：等连上并进聊天页再执行
+    if (this.phase === PHASE_CHAT) {
+      const attention: string = this.runtime.consumePendingAttentionOpen();
+      if (attention.length > 0 && attention !== this.currentSessionId) {
+        this.runtime.openSession(attention).catch(() => undefined);
+      }
+      // 和界面上的「＋ 新建」保持一致：先开选工作区的弹层（不能拿空 cwd 直接建会话，
+      // 主机拒绝用户主目录当工作区）。忙（加载会话中）时先不取走，等空闲再开——冷启动
+      // 时快捷方式恰好赶上加载，取走就丢了。
+      if (!this.busy && this.runtime.consumeNewSessionRequest()) {
+        this.openNewSessionSheet();
+      }
+    }
     this.switchingServer = this.runtime.switchingServer;
     this.switchingTo = this.runtime.switchingTo;
     this.connectedHostName = this.runtime.connectedHostName;
@@ -1622,6 +1660,19 @@ struct Index {
    */
   private enterSends(): boolean {
     return !isPhoneDevice();
+  }
+
+  /** 拖进窗口的内容（文件/图片/文本）：交给运行时排队，聊天页同步时接进输入框/待发送区。 */
+  private handleDropData(data: unifiedDataChannel.UnifiedData | undefined): void {
+    if (data === undefined) {
+      return;
+    }
+    inputFromUnifiedData(data).then((input: ExternalInput) => {
+      if (input.text.length === 0 && input.images.length === 0 && input.files.length === 0) {
+        return;
+      }
+      this.runtime.pushExternalInput(input);
+    }).catch(() => undefined);
   }
 
   private sendTap(): void {
@@ -3812,6 +3863,11 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .allowDrop(['general.plain-text', 'general.text', 'general.image', 'general.file',
+      'general.jpeg', 'general.png'])
+    .onDrop((event: DragEvent, extraParams?: string) => {
+      this.handleDropData(event.getData());
+    })
   }
 
   @Builder

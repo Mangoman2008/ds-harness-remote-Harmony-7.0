@@ -1,0 +1,34 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "dsh_new_session",
+      "label": "$string:shortcut_new",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "cn.r2049.dshremote",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "dshShortcut": "new"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "dsh_pending",
+      "label": "$string:shortcut_pending",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "cn.r2049.dshremote",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "dshShortcut": "pending"
+          }
+        }
+      ]
+    }
+  ]
+}

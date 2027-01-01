@@ -24,6 +24,7 @@ import { HarnessRemoteSession, HarnessSchedule, HarnessScheduleDelivery, HostSki
 import { applyTint, darkPalette, lightPalette, Palette, TINT_COUNT, tintAccent } from '../services/Theme';
 import { ChatBubbleView, ChatDock, ChatMetrics, DockAction, KitButton, EmptyState } from './ChatKit';
 import { isVisibleSession } from '../util/SessionVisibility';
+import { textReplyOptions, TextReplyQuestion } from '../util/TextReplyOptions';
 import { saveBufferToDocument } from '../services/FileSaver';
 import { OAuthProvider, clientVersion as appVersion } from '../net/ServerApi';
 import { t, english, LANG_SYSTEM, LANG_ZH, LANG_EN } from '../services/I18n';
@@ -618,6 +619,14 @@ struct Index {
   @State botSideBusyUi: boolean = false;
   @State botInboxOpenUi: boolean = false;
   @State botTaskCountUi: number = 0;
+  /** 原生问答卡的分页（item.id → 页下标）与自由文本草稿（item.id:questionId → 文本）。 */
+  @State questionPages: Record<string, number> = {};
+  @State questionCustoms: Record<string, string> = {};
+  /** 助手文字选择题（text-reply-options）镜像。 */
+  @State replyQuestionKey: string = '';
+  @State replyQuestionText: string = '';
+  @State replyOptions: string[] = [];
+  @State replyDismissedKey: string = '';
   @State botRowsUi: BotRow[] = [];
   /**
    * BotRow 适配后的主会话行（只读投影，Bot 数据源仍是 runtime.botRows）。
@@ -1054,6 +1063,7 @@ struct Index {
     this.historyHasMore = this.runtime.historyHasMore;
     this.loadingOlderHistory = this.runtime.loadingOlderHistory;
     this.messages = this.runtime.messages.slice();
+    this.syncReplyOptions();
     this.queuedRows = this.runtime.queuedPrompts();
     this.failedRows = this.runtime.failedPrompts();
     if (this.generating !== this.runtime.generating) {
@@ -7799,6 +7809,7 @@ struct Index {
   @Builder
   ComposerDock() {
     Column() {
+      this.ReplyOptionsDock()
       if (this.failedRows.length > 0) {
         this.FailedPromptDock()
       }
@@ -16824,6 +16835,175 @@ struct Index {
       })
   }
 
+  /** 从运行时消息里找「助手文字选择题」并镜像到 @State（只在内容变化时写，避免每 2 秒 poll 重绘）。 */
+  private syncReplyOptions(): void {
+    const found: TextReplyQuestion | undefined = textReplyOptions(this.runtime.messages);
+    if (found === undefined) {
+      if (this.replyQuestionKey.length > 0) {
+        this.replyQuestionKey = '';
+        this.replyQuestionText = '';
+        this.replyOptions = [];
+      }
+      return;
+    }
+    const key: string = found.id + '|' + found.question + '|' + found.options.length + '|' + found.options.join('|');
+    if (key === this.replyQuestionKey) {
+      return;
+    }
+    this.replyQuestionKey = key;
+    this.replyQuestionText = found.question;
+    this.replyOptions = found.options.slice();
+  }
+
+  private questionPageFor(item: ChatItem): number {
+    const raw: number | undefined = this.questionPages[item.id];
+    const max: number = item.questions.length > 0 ? item.questions.length - 1 : 0;
+    if (raw === undefined || raw < 0) {
+      return 0;
+    }
+    return raw > max ? max : raw;
+  }
+
+  private setQuestionPage(item: ChatItem, page: number): void {
+    const max: number = item.questions.length > 0 ? item.questions.length - 1 : 0;
+    const clamped: number = page < 0 ? 0 : (page > max ? max : page);
+    const next: Record<string, number> = {};
+    const keys: string[] = Object.keys(this.questionPages);
+    for (const key of keys) {
+      next[key] = this.questionPages[key];
+    }
+    next[item.id] = clamped;
+    this.questionPages = next;
+  }
+
+  private questionCustomFor(item: ChatItem, question: ChatQuestion): string {
+    const value: string | undefined = this.questionCustoms[item.id + ':' + question.id];
+    return value !== undefined ? value : '';
+  }
+
+  private setQuestionCustom(item: ChatItem, question: ChatQuestion, text: string): void {
+    const next: Record<string, string> = {};
+    const keys: string[] = Object.keys(this.questionCustoms);
+    for (const key of keys) {
+      next[key] = this.questionCustoms[key];
+    }
+    next[item.id + ':' + question.id] = text;
+    this.questionCustoms = next;
+  }
+
+  private clearQuestionCustom(item: ChatItem, question: ChatQuestion): void {
+    const field: string = item.id + ':' + question.id;
+    const existing: string | undefined = this.questionCustoms[field];
+    if (existing === undefined || existing.length === 0) {
+      return;
+    }
+    const next: Record<string, string> = {};
+    const keys: string[] = Object.keys(this.questionCustoms);
+    for (const key of keys) {
+      if (key !== field) {
+        next[key] = this.questionCustoms[key];
+      }
+    }
+    this.questionCustoms = next;
+  }
+
+  /** 这一题算不算已答：有选中项或自由文本非空。 */
+  private questionAnswered(item: ChatItem, question: ChatQuestion): boolean {
+    return question.selectedLabels.length > 0 || this.questionCustomFor(item, question).trim().length > 0;
+  }
+
+  private allQuestionsAnswered(item: ChatItem): boolean {
+    if (item.questions.length === 0) {
+      return false;
+    }
+    for (const question of item.questions) {
+      if (!this.questionAnswered(item, question)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private isLastQuestionPage(item: ChatItem): boolean {
+    return item.questions.length <= 1 || this.questionPageFor(item) >= item.questions.length - 1;
+  }
+
+  private currentQuestionAnswered(item: ChatItem): boolean {
+    const index: number = this.questionPageFor(item);
+    if (item.questions.length === 0 || index < 0 || index >= item.questions.length) {
+      return false;
+    }
+    return this.questionAnswered(item, item.questions[index]);
+  }
+
+  /** 文字选择题点一下：把该选项当普通消息发出去（不解析审批/工具）。 */
+  private sendQuickReply(text: string): void {
+    const trimmed: string = text.trim();
+    if (trimmed.length === 0 || this.reconnecting || this.runtime.phase !== PHASE_CHAT) {
+      return;
+    }
+    this.replyDismissedKey = this.replyQuestionKey;
+    this.promptInput = '';
+    this.runtime.saveDraft(this.currentSessionId, '');
+    this.runtime.sendPrompt(trimmed, [], [], []);
+    this.markSendJustNow();
+    this.stickToBottom = true;
+    setTimeout(() => {
+      this.scrollChatToBottom();
+    }, 80);
+  }
+
+  /** 助手文字选择题卡片：贴输入坞上方，点选项 = 发一条普通消息。 */
+  @Builder
+  ReplyOptionsDock() {
+    if (this.replyQuestionKey.length > 0 && this.replyDismissedKey !== this.replyQuestionKey
+      && this.replyOptions.length > 0
+      && this.promptInput.length === 0 && this.pendingImages.length === 0 && this.pendingFiles.length === 0) {
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
+          Text('💬')
+            .fontSize(this.fs(12))
+          Text(this.replyQuestionText)
+            .fontSize(this.fs(12))
+            .fontColor(this.pal().text2)
+            .layoutWeight(1)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('✕')
+            .fontSize(this.fs(12))
+            .fontColor(this.pal().text3)
+            .padding({ left: 8, right: 2, top: 2, bottom: 2 })
+            .onClick(() => {
+              this.replyDismissedKey = this.replyQuestionKey;
+            })
+        }
+        .width('100%')
+        Flex({ wrap: FlexWrap.Wrap, direction: FlexDirection.Row }) {
+          ForEach(this.replyOptions, (option: string) => {
+            Text(option)
+              .fontSize(this.fs(12))
+              .fontColor(this.pal().text)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.pal().chip)
+              .borderRadius(14)
+              .border({ width: 1, color: this.pal().borderStrong })
+              .margin({ right: 6, bottom: 6 })
+              .onClick(() => {
+                this.sendQuickReply(option);
+              })
+          }, (option: string) => 'reply-option:' + option)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .backgroundColor(this.pal().panel)
+      .borderRadius(14)
+      .border({ width: 1, color: this.pal().border })
+      .margin({ bottom: 6 })
+    }
+  }
+
   @Builder
   QuestionRow(item: ChatItem) {
     Column({ space: 10 }) {
@@ -16837,51 +17017,17 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor('#22D3EE')
           .letterSpacing(1)
-      }
-      ForEach(item.questions, (question: ChatQuestion) => {
-        Column({ space: 6 }) {
-          if (question.header.length > 0) {
-            Text(question.header)
-              .fontSize(11)
-              .fontColor(this.pal().text2)
-              .letterSpacing(0.5)
-          }
-          Text(question.question)
-            .fontSize(14)
-            .fontColor(this.pal().text)
-            .textAlign(TextAlign.Start)
-          if (question.detail.length > 0) {
-            Text(question.detail)
-              .fontSize(12)
-              .fontColor(this.pal().text2)
-              .textAlign(TextAlign.Start)
-          }
-          Flex({ wrap: FlexWrap.Wrap, direction: FlexDirection.Row }) {
-            ForEach(question.options, (label: string) => {
-              Text(label)
-                .fontSize(13)
-                .fontColor(question.selectedLabels.includes(label) ? '#FFFFFF' : this.pal().text2)
-                .backgroundColor(question.selectedLabels.includes(label) ? '#4D6BFE' : this.pal().chip)
-                .borderRadius(14)
-                .border({ width: 1,
-                  color: question.selectedLabels.includes(label) ? 'rgba(77,107,254,0.8)' : this.pal().borderStrong })
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .margin({ right: 6, bottom: 6 })
-                .onClick(() => {
-                  this.runtime.toggleQuestionOption(item, question, label);
-                })
-            }, (label: string) => `${question.id}:${label}`)
-          }
-          .width('100%')
-          if (question.multiSelect) {
-            Text(this.tr('可多选'))
-              .fontSize(11)
-              .fontColor(this.pal().text3)
-          }
+        if (item.questions.length > 1) {
+          Text((this.questionPageFor(item) + 1) + ' / ' + item.questions.length)
+            .fontSize(this.fs(11))
+            .fontColor(this.pal().text3)
+            .margin({ left: 6 })
         }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-      }, (question: ChatQuestion) => question.id)
+      }
+      if (item.questions.length > 0) {
+        this.QuestionPageContent(item, item.questions[this.questionPageFor(item)], this.questionPageFor(item),
+          this.isLastQuestionPage(item))
+      }
       if (item.staleHint.length > 0 && item.questionOutcome.length === 0) {
         Text(item.staleHint)
           .fontSize(11)
@@ -16895,8 +17041,33 @@ struct Index {
           .fontColor(waitLooksStale(item.timestamp) ? '#F85749' : this.pal().text3)
           .textAlign(TextAlign.Start)
       }
+      if (item.questionOutcome.length === 0 && item.questions.length > 1) {
+        Row({ space: 8 }) {
+          Text('‹ ' + this.tr('上一题'))
+            .fontSize(this.fs(11))
+            .fontColor(this.questionPageFor(item) > 0 ? this.pal().text2 : this.pal().text3)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+            .onClick(() => {
+              if (this.questionPageFor(item) > 0) {
+                this.setQuestionPage(item, this.questionPageFor(item) - 1);
+              }
+            })
+          Blank()
+          Text(this.tr('下一题') + ' ›')
+            .fontSize(this.fs(11))
+            .fontColor(!this.isLastQuestionPage(item) ? this.pal().text2 : this.pal().text3)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+            .onClick(() => {
+              if (!this.isLastQuestionPage(item)) {
+                this.setQuestionPage(item, this.questionPageFor(item) + 1);
+              }
+            })
+        }
+        .width('100%')
+      }
       if (item.questionOutcome.length === 0) {
-        Button(this.tr('提交回答'))
+        Button(item.questions.length > 1 && !this.isLastQuestionPage(item)
+          ? this.tr('下一步') : this.tr('提交回答'))
           .width('100%')
           .height(38)
           .fontSize(14)
@@ -16904,9 +17075,16 @@ struct Index {
           .linearGradient({ angle: 135, colors: [[this.pal().accent2, 0], [this.pal().accent, 1]] })
           .fontColor('#FFFFFF')
           .borderRadius(12)
-          .enabled(this.busyAction.length === 0)
+          .enabled(this.busyAction.length === 0
+            && (item.questions.length > 1 && !this.isLastQuestionPage(item)
+              ? this.currentQuestionAnswered(item)
+              : this.allQuestionsAnswered(item)))
           .onClick(() => {
-            this.runtime.submitQuestion(item);
+            if (item.questions.length > 1 && !this.isLastQuestionPage(item)) {
+              this.setQuestionPage(item, this.questionPageFor(item) + 1);
+              return;
+            }
+            this.runtime.submitQuestion(item, this.questionCustoms);
           })
       } else {
         Text(questionOutcomeLabel(item.questionOutcome))
@@ -16919,6 +17097,75 @@ struct Index {
     .backgroundColor('rgba(77,107,254,0.08)')
     .borderRadius(14)
     .border({ width: 1, color: 'rgba(77,107,254,0.25)' })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 问答卡的一页：只渲染当前这一题（多题时配合「上一题/下一题/下一步」分页）。 */
+  @Builder
+  QuestionPageContent(item: ChatItem, question: ChatQuestion, pageIndex: number, lastPage: boolean) {
+    Column({ space: 6 }) {
+      if (question.header.length > 0) {
+        Text(question.header)
+          .fontSize(11)
+          .fontColor(this.pal().text2)
+          .letterSpacing(0.5)
+      }
+      Text(question.question)
+        .fontSize(14)
+        .fontColor(this.pal().text)
+        .textAlign(TextAlign.Start)
+      if (question.detail.length > 0) {
+        Text(question.detail)
+          .fontSize(12)
+          .fontColor(this.pal().text2)
+          .textAlign(TextAlign.Start)
+      }
+      Flex({ wrap: FlexWrap.Wrap, direction: FlexDirection.Row }) {
+        ForEach(question.options, (label: string) => {
+          Text(label)
+            .fontSize(13)
+            .fontColor(question.selectedLabels.includes(label) ? '#FFFFFF' : this.pal().text2)
+            .backgroundColor(question.selectedLabels.includes(label) ? '#4D6BFE' : this.pal().chip)
+            .borderRadius(14)
+            .border({ width: 1,
+              color: question.selectedLabels.includes(label) ? 'rgba(77,107,254,0.8)' : this.pal().borderStrong })
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .margin({ right: 6, bottom: 6 })
+            .onClick(() => {
+              this.runtime.toggleQuestionOption(item, question, label);
+              if (!question.multiSelect) {
+                // 单选：选了选项就清掉自由文本，并自动翻到下一题（上游 0.7.0 语义）。
+                this.clearQuestionCustom(item, question);
+                if (!lastPage) {
+                  this.setQuestionPage(item, pageIndex + 1);
+                }
+              }
+            })
+        }, (label: string) => `${question.id}:${label}`)
+      }
+      .width('100%')
+      if (question.multiSelect) {
+        Text(this.tr('可多选'))
+          .fontSize(11)
+          .fontColor(this.pal().text3)
+      }
+      TextInput({ text: this.questionCustomFor(item, question), placeholder: this.tr('补充你的回答…') })
+        .width('100%')
+        .height(38)
+        .fontSize(this.fs(12))
+        .backgroundColor(this.pal().inputBg)
+        .fontColor(this.pal().text)
+        .placeholderColor(this.pal().text3)
+        .borderRadius(10)
+        .border({ width: 1, color: this.pal().border })
+        .onChange((value: string) => {
+          this.setQuestionCustom(item, question, value);
+          if (!question.multiSelect && value.trim().length > 0) {
+            this.runtime.clearQuestionSelection(item, question);
+          }
+        })
+    }
+    .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 }

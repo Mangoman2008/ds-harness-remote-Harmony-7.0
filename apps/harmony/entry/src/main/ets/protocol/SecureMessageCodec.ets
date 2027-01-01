@@ -7,6 +7,8 @@ const MAGIC3: number = 0x46;
 const FRAGMENT_VERSION: number = 1;
 const FRAGMENT_HEADER_BYTES: number = 17;
 const MAX_IN_FLIGHT_SECURE_MESSAGES: number = 8;
+/** 并行重组总预算（上游 0.7.0：按声明长度限制在 32 MiB）。 */
+const MAX_REASSEMBLY_TOTAL_BYTES: number = 32 * 1024 * 1024;
 
 class FragmentAssembly {
   total: number = 0;
@@ -18,9 +20,17 @@ class FragmentAssembly {
 export class SecureMessageCodec {
   private nextMessageId: number = 1;
   private assemblies: Map<number, FragmentAssembly> = new Map();
+  /** 单条完整消息上限：默认 4 MiB；协商 remote.secure.16m.v1 后可为 16 MiB。 */
+  private maxMessageBytes: number = MAX_SECURE_MESSAGE_BYTES;
+
+  setMaxMessageBytes(bytes: number): void {
+    if (bytes > 0) {
+      this.maxMessageBytes = bytes;
+    }
+  }
 
   encode(message: Uint8Array): Uint8Array[] {
-    if (message.byteLength > MAX_SECURE_MESSAGE_BYTES) {
+    if (message.byteLength > this.maxMessageBytes) {
       throw new Error('Secure message exceeds the reassembly limit.');
     }
     if (message.byteLength <= SECURE_FRAGMENT_CHUNK_BYTES) {
@@ -67,7 +77,7 @@ export class SecureMessageCodec {
     const totalBytes = view.getUint32(13);
     if (messageId === 0 || total < 2 || index >= total
       || totalBytes <= SECURE_FRAGMENT_CHUNK_BYTES
-      || totalBytes > MAX_SECURE_MESSAGE_BYTES
+      || totalBytes > this.maxMessageBytes
       || total !== Math.ceil(totalBytes / SECURE_FRAGMENT_CHUNK_BYTES)) {
       throw new Error('Secure fragment metadata is invalid.');
     }
@@ -81,6 +91,13 @@ export class SecureMessageCodec {
     if (assembly === undefined) {
       if (index !== 0 || this.assemblies.size >= MAX_IN_FLIGHT_SECURE_MESSAGES) {
         throw new Error('Secure fragment sequence is invalid.');
+      }
+      let claimed: number = totalBytes;
+      this.assemblies.forEach((entry: FragmentAssembly) => {
+        claimed += entry.totalBytes;
+      });
+      if (claimed > MAX_REASSEMBLY_TOTAL_BYTES) {
+        throw new Error('Secure fragment reassembly budget exceeded.');
       }
       assembly = new FragmentAssembly();
       assembly.total = total;

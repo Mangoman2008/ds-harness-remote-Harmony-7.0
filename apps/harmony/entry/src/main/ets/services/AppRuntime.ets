@@ -11,6 +11,8 @@ import { CloseVerdict, RelayConnectionInfo, RelayTransport, RelayTransportOption
 import { SecureTransport } from '../net/SecureTransport';
 import { TransportUpgrader, TransportUpgraderOptions, TransportUpgradeTelemetry } from '../net/TransportUpgrader';
 import { TRANSPORT_UPGRADE_CAPABILITY } from '../protocol/TransportUpgrade';
+import { LARGE_SECURE_MESSAGES_CAPABILITY, NEGOTIATED_SECURE_MESSAGE_BYTES, WORKSPACE_DOWNLOAD_CAPABILITY } from '../protocol/Protocol';
+import { fetchWorkspaceFile, streamDownloadSupported } from '../net/WorkspaceDownload';
 import { HARMONY_LIVE_UPGRADE_ENABLED, normalizeTransportPreference, TRANSPORT_AUTO, TRANSPORT_RELAY,
   TransportPlan, transportPlan } from '../net/TransportPreference';
 import { RemoteClientCore, RemoteClientError } from '../net/RemoteClientCore';
@@ -396,6 +398,8 @@ export class AppRuntime {
   /** 在会话页里重连时记下当前会话，连上后直接回到它，不从列表重新挑。 */
   private pendingResumeSessionId: string = '';
   /** 主机能力探测结果缓存：同一版本的主机能力是固定的，重连不必再问一遍（上游 #326 同一思路）。 */
+  /** 本次连接探测到的 Host 能力（下载大块/16m 协商等按它决定）；断线清空。 */
+  private hostCapabilities: string[] = [];
   private featuresCacheKey: string = '';
   private featuresCacheValue: RemoteHostFeatures | undefined = undefined;
   private reconnectAttempt: number = 0;
@@ -3071,9 +3075,28 @@ export class AppRuntime {
       }
       logInfo('host features: sessionFormat=' + features.sessionFormat + ' apiProxy=' + features.apiProxy
         + ' remoteGateway=' + features.remoteGateway + ' caps=' + features.capabilities.join(','));
+      this.hostCapabilities = features.capabilities;
       if (!this.isCurrentConnectAttempt(attempt)) {
         discardStaleAttempt();
         return;
+      }
+      // 上游 0.7.0：Host 宣告 remote.secure.16m.v1 时协商把单条 secure message 上限
+      // 提到 16 MiB（4 MiB 直连下载块的前提）。响应由 RemoteClientCore 处理并设置上限；
+      // 老 Host 返回 METHOD_NOT_FOUND/FEATURE_NOT_SUPPORTED 就保持 4 MiB。
+      if (features.capabilities.indexOf(LARGE_SECURE_MESSAGES_CAPABILITY) >= 0
+        && !core.isLargeMessagesNegotiated()) {
+        try {
+          const accepted: Object = await core.rpc('remote.secure.negotiate',
+            { 'maxMessageBytes': NEGOTIATED_SECURE_MESSAGE_BYTES }, 5000);
+          const negotiated: Record<string, Object> | undefined = asRecord(accepted);
+          if (negotiated === undefined || negotiated['maxMessageBytes'] !== NEGOTIATED_SECURE_MESSAGE_BYTES) {
+            logWarn('secure message limit negotiation returned an invalid limit');
+          } else {
+            LinkLog.write('conn', '已协商 secure 消息上限 16 MiB');
+          }
+        } catch (error) {
+          logInfo('secure message limit negotiation skipped: ' + errorMessage(error));
+        }
       }
       // In-band 传输升级（remote.transport.upgrade.v1）：relay-first 认证完成后，
       // 与主机并行协商 WebRTC 直连；切腿不重建 Noise、不重置订阅，失败就留在中继。
@@ -4216,6 +4239,41 @@ export class AppRuntime {
       throw new Error('还没连上会话');
     }
     const maxBytes: number = AppRuntime.FILE_PREVIEW_LIMIT;
+    const fileName: string = path.substring(path.lastIndexOf('/') + 1);
+    const directMode: boolean = this.transportLabel === 'lan' || this.transportLabel === 'p2p';
+    const downloadCore: RemoteClientCore | undefined = this.core;
+    if (directMode && downloadCore !== undefined
+      && this.hostCapabilities.indexOf(WORKSPACE_DOWNLOAD_CAPABILITY) >= 0
+      && streamDownloadSupported(this.hostCapabilities, true, downloadCore.isLargeMessagesNegotiated())) {
+      // 直连 + Host 支持 workspace.download.binary.v1：走 2/4 MiB 块 + window 预取（上游 0.7.0）。
+      // 中继/TURN 仍走下面 readBytes 分块（可断点续传、块也更大）。
+      this.fileReadProgress = 0;
+      this.notify();
+      try {
+        const bytes: Uint8Array = await fetchWorkspaceFile(downloadCore, sessionId, path,
+          this.hostCapabilities, downloadCore.isLargeMessagesNegotiated(), true, maxBytes,
+          (done: number, total: number): void => {
+            this.fileReadProgress = total > 0 ? done / total : 0;
+            KeepAlive.setDownloadProgress(fileName, this.fileReadProgress * 100);
+            if (onProgress !== undefined) {
+              onProgress(done, total);
+            }
+            this.notify();
+          });
+        return bytes.buffer as ArrayBuffer;
+      } catch (error) {
+        const streamError: Error = asError(error);
+        logWarn('workspace download stream failed: ' + errorMessage(error));
+        // 流式下载失败：只有传输类错误才回落到 readBytes（重连后续传）；业务错误（超限/被拒）直接抛。
+        if (!isTransportFailure(error)) {
+          throw streamError;
+        }
+      } finally {
+        this.fileReadProgress = -1;
+        KeepAlive.clearDownloadProgress();
+        this.notify();
+      }
+    }
     const size: number = await this.downloadSizeWithReconnect(sessionId, path);
     if (size <= 0) {
       throw new Error('读不到文件大小（主机没返回 stat.bytes）');
@@ -4239,7 +4297,7 @@ export class AppRuntime {
         out.set(got, offset);
         offset += got.length;
         this.fileReadProgress = offset / size;
-        KeepAlive.setDownloadProgress(path.substring(path.lastIndexOf('/') + 1),
+        KeepAlive.setDownloadProgress(fileName,
           this.fileReadProgress * 100);
         if (onProgress !== undefined) {
           onProgress(offset, size);
@@ -6618,7 +6676,46 @@ export class AppRuntime {
     this.notify();
   }
 
-  async submitQuestion(item: ChatItem): Promise<void> {
+  /** 某道原生问题的自由文本答案（来自 Index 的输入草稿，按 "itemId:questionId" 存）。 */
+  private static questionCustomKey(itemId: string, questionId: string): string {
+    return itemId + ':' + questionId;
+  }
+
+  /**
+   * 提交原生问答卡片。customs 是可选的自由文本（对齐上游 0.7.0：单选的 custom 与选项互斥，
+   * 多选可同时存在）；空的不带，避免主机把空串当成已回答。
+   */
+  /** 自由文本输入后清掉这一题已选的选项（单选语义：文本与选项互斥）。 */
+  clearQuestionSelection(item: ChatItem, question: ChatQuestion): void {
+    if (item.kind !== 'question' || item.questionOutcome.length > 0 || question.selectedLabels.length === 0) {
+      return;
+    }
+    const next: ChatItem[] = this.messages.slice();
+    const index: number = next.indexOf(item);
+    if (index < 0) {
+      return;
+    }
+    const updated: ChatItem = cloneItem(item);
+    const clonedQuestions: ChatQuestion[] = [];
+    for (const source of updated.questions) {
+      const copy: ChatQuestion = new ChatQuestion();
+      copy.id = source.id;
+      copy.question = source.question;
+      copy.detail = source.detail;
+      copy.header = source.header;
+      copy.options = source.options.slice();
+      copy.multiSelect = source.multiSelect;
+      copy.selectedLabels = source.id === question.id ? [] : source.selectedLabels.slice();
+      clonedQuestions.push(copy);
+    }
+    updated.questions = clonedQuestions;
+    updated.rev += 1;
+    next[index] = updated;
+    this.messages = next;
+    this.notify();
+  }
+
+  async submitQuestion(item: ChatItem, customs?: Record<string, string>): Promise<void> {
     const harness: HarnessAlphaClient | undefined = this.harness;
     if (harness === undefined || item.kind !== 'question' || item.questionOutcome.length > 0) {
       return;
@@ -6633,6 +6730,13 @@ export class AppRuntime {
         'id': question.id,
         'selected': selected
       };
+      if (customs !== undefined) {
+        const raw: string = customs[AppRuntime.questionCustomKey(item.id, question.id)] ?? '';
+        const trimmed: string = raw.trim();
+        if (trimmed.length > 0) {
+          answer['custom'] = trimmed;
+        }
+      }
       answers.push(answer);
     }
     const value: Record<string, Object> = { 'answers': answers };
@@ -7677,6 +7781,7 @@ export class AppRuntime {
     this.harness = undefined;
     this.connectedHostName = '';
     this.connectedDeviceId = '';
+    this.hostCapabilities = [];
     this.keepAliveDeviceId = '';
     this.transportLabel = '';
     this.currentSessionId = '';

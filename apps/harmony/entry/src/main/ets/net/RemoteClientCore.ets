@@ -2,7 +2,9 @@ import { SecureTransport } from './SecureTransport';
 import { buildRpcRequestMessage, decodeRemoteMessage } from '../protocol/Protocol';
 import { ParsedFrame, jsonStr, jsonValue } from '../protocol/Types';
 import { randomId } from '../crypto/Bytes';
+import { NEGOTIATED_SECURE_MESSAGE_BYTES } from '../protocol/Protocol';
 import { NetTrace } from '../util/NetTrace';
+import { logInfo } from '../util/Log';
 
 /** Wire-protocol level error raised by RemoteClientCore. */
 export class RemoteClientError extends Error {
@@ -46,6 +48,8 @@ export class RemoteClientCore {
   private closeHandlers: ((error: Error | undefined) => void)[] = [];
   private closeNotified: boolean = false;
   private connected: boolean = false;
+  /** remote.secure.negotiate 成功：本连接收发上限已提到 16 MiB。 */
+  private largeMessages: boolean = false;
 
   constructor(transport: SecureTransport, timeoutMs: number = 30000) {
     this.transport = transport;
@@ -162,6 +166,7 @@ export class RemoteClientCore {
 
   close(): void {
     this.connected = false;
+    this.largeMessages = false;
     this.rejectAllPending('CLIENT_CLOSED', 'terminated because the remote client closed');
     this.notifyClose(undefined);
     this.transport.close();
@@ -169,6 +174,7 @@ export class RemoteClientCore {
 
   private handleTransportClose(): void {
     this.connected = false;
+    this.largeMessages = false;
     this.rejectAllPending('TRANSPORT_CLOSED', 'terminated because the remote transport closed');
     this.notifyClose(undefined);
   }
@@ -200,7 +206,21 @@ export class RemoteClientCore {
     if (pending === undefined) {
       return;
     }
+    if (pending.method === 'remote.secure.negotiate') {
+      const root: Record<string, Object> | undefined = result !== undefined && typeof result === 'object'
+        ? result as Record<string, Object> : undefined;
+      if (root !== undefined && root['maxMessageBytes'] === NEGOTIATED_SECURE_MESSAGE_BYTES) {
+        this.transport.setMaxMessageBytes(NEGOTIATED_SECURE_MESSAGE_BYTES);
+        this.largeMessages = true;
+        logInfo('secure: negotiated max message bytes ' + NEGOTIATED_SECURE_MESSAGE_BYTES);
+      }
+    }
     pending.resolve(result !== undefined ? result : new Object());
+  }
+
+  /** 本连接是否已协商 16 MiB 的 secure 消息上限。 */
+  isLargeMessagesNegotiated(): boolean {
+    return this.largeMessages;
   }
 
   private handleError(frame: ParsedFrame): void {

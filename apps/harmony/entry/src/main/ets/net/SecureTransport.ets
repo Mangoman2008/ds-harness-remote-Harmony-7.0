@@ -196,6 +196,15 @@ export class SecureTransport implements UpgradeableSecureChannel {
     });
   }
 
+  /**
+   * 协商后的单条消息上限（remote.secure.negotiate 成功 -> 16 MiB）。
+   * 默认保持 4 MiB，直到 Host 明确确认。
+   */
+  setMaxMessageBytes(bytes: number): void {
+    this.incoming.setMaxMessageBytes(bytes);
+    this.outgoing.setMaxMessageBytes(bytes);
+  }
+
   /** 当前 Noise 发送计数器（= 下一帧的 DSHU 序号）。 */
   outboundCounter(): number {
     const noise = this.noise;

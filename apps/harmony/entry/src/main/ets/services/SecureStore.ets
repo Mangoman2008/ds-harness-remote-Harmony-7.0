@@ -949,6 +949,13 @@ export class SecureStore {
     }
   }
 
+  /** 主机已从账号移除：只清它自己的会话快照（别的 host 的不要动）。 */
+  clearSessionSnapshotFor(hostDeviceId: string): void {
+    if (this.loadSessionSnapshot(hostDeviceId).length > 0) {
+      this.deleteSyncKey(KEY_SESSION_SNAPSHOT);
+    }
+  }
+
   /** 工作区快照（侧栏分组首屏用）；空串表示没有。 */
   loadWorkspaceSnapshot(hostDeviceId: string): string {
     const raw: string = this.getSync(KEY_WORKSPACE_SNAPSHOT, '');
@@ -972,6 +979,13 @@ export class SecureStore {
       this.putSync(KEY_WORKSPACE_SNAPSHOT, json);
     } catch (error) {
       logWarn('workspace snapshot save failed');
+    }
+  }
+
+  /** 主机已从账号移除：只清它自己的工作区快照。 */
+  clearWorkspaceSnapshotFor(hostDeviceId: string): void {
+    if (this.loadWorkspaceSnapshot(hostDeviceId).length > 0) {
+      this.deleteSyncKey(KEY_WORKSPACE_SNAPSHOT);
     }
   }
 

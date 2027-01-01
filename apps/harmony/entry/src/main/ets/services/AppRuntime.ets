@@ -2566,6 +2566,58 @@ export class AppRuntime {
     this.terminalSession = undefined;
   }
 
+  /**
+   * 主机从账号里被移除/撤销后，清掉本机为它留的缓存（对齐上游 #1171）：
+   * 会话/工作区快照、主机信息、网关缓存、设备别名、上次主机、host pin。
+   * 只清「上一次列表里有、这次列表里没有」的 host；第一次加载（prev 为空）不清。
+   */
+  private pruneRemovedHostCaches(previous: RemoteHostDevice[], next: RemoteHostDevice[]): void {
+    if (previous.length === 0 || next.length === 0) {
+      return;
+    }
+    const keep: Set<string> = new Set<string>();
+    for (const device of next) {
+      keep.add(device.deviceId);
+    }
+    for (const device of previous) {
+      if (device.deviceId.length > 0 && !keep.has(device.deviceId)) {
+        this.forgetHostCache(device.deviceId);
+      }
+    }
+  }
+
+  private forgetHostCache(deviceId: string): void {
+    try {
+      this.store.clearSessionSnapshotFor(deviceId);
+      this.store.clearWorkspaceSnapshotFor(deviceId);
+      if (this.store.loadHostInfo(deviceId).length > 0) {
+        this.store.clearHostInfo();
+      }
+      const config: StoredServerConfig | undefined = this.config;
+      if (config !== undefined && this.identity !== undefined) {
+        this.clearHostGatewayCache(this.routeKeyFor(config, this.identity.deviceId, deviceId),
+          '主机已从账号移除');
+      }
+      if (this.deviceAliases[deviceId] !== undefined) {
+        this.setDeviceAlias(deviceId, '');
+      }
+      if (this.store.loadLastHost() === deviceId) {
+        this.store.saveLastHost('');
+      }
+      if (this.lastDeviceId === deviceId) {
+        this.lastDeviceId = '';
+      }
+      if (this.sessionsSnapshotHost === deviceId) {
+        this.sessionsSnapshot = [];
+        this.sessionsSnapshotHost = '';
+      }
+      this.store.forgetHostPin(deviceId).catch(() => undefined);
+      LinkLog.write('conn', '主机已从账号移除，清掉它的本机缓存 host=' + deviceId);
+    } catch (error) {
+      logWarn('forget host cache failed');
+    }
+  }
+
   async refreshDevices(): Promise<void> {
     if (this.phase !== PHASE_DEVICES) {
       return;
@@ -2577,6 +2629,7 @@ export class AppRuntime {
       const devices: RemoteHostDevice[] = await this.listDevicesWithRetry();
       await this.fillPresence(devices);
       devices.sort(compareDevices);
+      this.pruneRemovedHostCaches(this.devices, devices);
       this.devices = devices;
       this.clearRetry();
     } catch (error) {

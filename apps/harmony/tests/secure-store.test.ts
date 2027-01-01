@@ -85,6 +85,16 @@ export const util = {
     create: (_charset: string) => ({ decodeToString: (bytes: Uint8Array) => new TextDecoder().decode(bytes) })
   }
 }
+export const fileIo = {
+  OpenMode: { READ_WRITE: 2, CREATE: 1, TRUNC: 4 },
+  accessSync: () => false,
+  mkdirSync: () => undefined,
+  readTextSync: () => '',
+  unlinkSync: () => undefined,
+  openSync: () => ({ fd: 0 }),
+  writeSync: () => 0,
+  closeSync: () => undefined
+}
 export const hilog = { info: () => undefined, warn: () => undefined, error: () => undefined }
 export const cryptoFramework = {
   createRandom: () => ({
@@ -99,6 +109,12 @@ interface StoreModule {
     loadIdentity(): Promise<{ privateKey: string } | undefined>
     saveIdentity(identity: object): Promise<void>
     saveCredentials(pair: object): Promise<void>
+    saveSessionSnapshot(json: string): void
+    loadSessionSnapshot(host: string): string
+    clearSessionSnapshotFor(host: string): void
+    saveWorkspaceSnapshot(json: string): void
+    loadWorkspaceSnapshot(host: string): string
+    clearWorkspaceSnapshotFor(host: string): void
   }
   SecureStorageUnavailableError: new (...args: any[]) => Error
   assetState: { failAdd: boolean; failAddsLeft: number; rows: Map<string, string> }
@@ -240,5 +256,29 @@ describe('degraded asset store', () => {
 
     expect(mod.assetState.rows.get(KEY_CREDENTIALS)).toBe(before)
     expect(before).toContain('old-refresh')
+  })
+})
+
+describe('removed-host snapshot cleanup (upstream #1171)', () => {
+  it('clears only the removed host session snapshot', async () => {
+    const store = new mod.SecureStore()
+    await store.init({})
+    store.saveSessionSnapshot(JSON.stringify({ host: 'host-a', at: 1, items: [] }))
+
+    store.clearSessionSnapshotFor('host-b')
+    expect(store.loadSessionSnapshot('host-a')).not.toBe('')
+    store.clearSessionSnapshotFor('host-a')
+    expect(store.loadSessionSnapshot('host-a')).toBe('')
+  })
+
+  it('clears only the removed host workspace snapshot', async () => {
+    const store = new mod.SecureStore()
+    await store.init({})
+    store.saveWorkspaceSnapshot(JSON.stringify({ host: 'host-a', at: 1, items: [] }))
+
+    store.clearWorkspaceSnapshotFor('host-b')
+    expect(store.loadWorkspaceSnapshot('host-a')).not.toBe('')
+    store.clearWorkspaceSnapshotFor('host-a')
+    expect(store.loadWorkspaceSnapshot('host-a')).toBe('')
   })
 })

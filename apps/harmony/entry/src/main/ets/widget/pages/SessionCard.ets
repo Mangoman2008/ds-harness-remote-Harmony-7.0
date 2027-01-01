@@ -49,6 +49,10 @@ struct SessionCard {
           .fontSize(13)
           .fontWeight(FontWeight.Bold)
           .fontColor('#22D3EE')
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+          .onClick(() => {
+            this.openCard('open');
+          })
         Blank()
         Text('刷新')
           .fontSize(11)

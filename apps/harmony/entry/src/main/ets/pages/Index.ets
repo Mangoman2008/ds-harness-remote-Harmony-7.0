@@ -619,8 +619,7 @@ struct Index {
   @State botSideBusyUi: boolean = false;
   @State botInboxOpenUi: boolean = false;
   @State botTaskCountUi: number = 0;
-  /** 原生问答卡的分页（item.id → 页下标）与自由文本草稿（item.id:questionId → 文本）。 */
-  @State questionPages: Record<string, number> = {};
+  /** 原生问答卡的自由文本草稿（item.id:questionId → 文本）；分页在 ChatItem.questionPage 上（要 bump rev 才重绘）。 */
   @State questionCustoms: Record<string, string> = {};
   /** 助手文字选择题（text-reply-options）镜像。 */
   @State replyQuestionKey: string = '';
@@ -16855,25 +16854,18 @@ struct Index {
     this.replyOptions = found.options.slice();
   }
 
+  /** 问答卡当前页：存在 ChatItem.questionPage 上（运行时 clone + rev 才触发列表重建）。 */
   private questionPageFor(item: ChatItem): number {
-    const raw: number | undefined = this.questionPages[item.id];
     const max: number = item.questions.length > 0 ? item.questions.length - 1 : 0;
-    if (raw === undefined || raw < 0) {
+    const page: number = item.questionPage;
+    if (page < 0) {
       return 0;
     }
-    return raw > max ? max : raw;
+    return page > max ? max : page;
   }
 
   private setQuestionPage(item: ChatItem, page: number): void {
-    const max: number = item.questions.length > 0 ? item.questions.length - 1 : 0;
-    const clamped: number = page < 0 ? 0 : (page > max ? max : page);
-    const next: Record<string, number> = {};
-    const keys: string[] = Object.keys(this.questionPages);
-    for (const key of keys) {
-      next[key] = this.questionPages[key];
-    }
-    next[item.id] = clamped;
-    this.questionPages = next;
+    this.runtime.setQuestionPage(item, page);
   }
 
   private questionCustomFor(item: ChatItem, question: ChatQuestion): string {
@@ -17025,8 +17017,7 @@ struct Index {
         }
       }
       if (item.questions.length > 0) {
-        this.QuestionPageContent(item, item.questions[this.questionPageFor(item)], this.questionPageFor(item),
-          this.isLastQuestionPage(item))
+        this.QuestionPageContent(item, item.questions[this.questionPageFor(item)])
       }
       if (item.staleHint.length > 0 && item.questionOutcome.length === 0) {
         Text(item.staleHint)
@@ -17102,7 +17093,7 @@ struct Index {
 
   /** 问答卡的一页：只渲染当前这一题（多题时配合「上一题/下一题/下一步」分页）。 */
   @Builder
-  QuestionPageContent(item: ChatItem, question: ChatQuestion, pageIndex: number, lastPage: boolean) {
+  QuestionPageContent(item: ChatItem, question: ChatQuestion) {
     Column({ space: 6 }) {
       if (question.header.length > 0) {
         Text(question.header)
@@ -17132,13 +17123,10 @@ struct Index {
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
             .margin({ right: 6, bottom: 6 })
             .onClick(() => {
+              // 单选选中后运行时自动翻到下一题（再点一次取消选中则不翻）；这里只清自由文本。
               this.runtime.toggleQuestionOption(item, question, label);
               if (!question.multiSelect) {
-                // 单选：选了选项就清掉自由文本，并自动翻到下一题（上游 0.7.0 语义）。
                 this.clearQuestionCustom(item, question);
-                if (!lastPage) {
-                  this.setQuestionPage(item, pageIndex + 1);
-                }
               }
             })
         }, (label: string) => `${question.id}:${label}`)

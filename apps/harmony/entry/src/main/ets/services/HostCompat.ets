@@ -57,21 +57,65 @@ function parseVersion(value: string): number[] {
   return out;
 }
 
-/** 语义化比较：a < b 返回 -1，相等 0，a > b 返回 1。 */
-export function compareVersions(a: string, b: string): number {
-  const left: number[] = parseVersion(a);
-  const right: number[] = parseVersion(b);
-  if (left.length === 0 || right.length === 0) {
-    return 0;
-  }
-  for (let i = 0; i < 4; i += 1) {
-    const l: number = left[i] !== undefined ? left[i] : 0;
-    const r: number = right[i] !== undefined ? right[i] : 0;
-    if (l !== r) {
+/** 取预发布后缀（`0.2.2-rc.1` → `rc.1`，无则空串）。 */
+function prereleaseOf(value: string): string {
+  const text: string = value.trim().replace(/^v/i, '');
+  const dash: number = text.indexOf('-');
+  return dash >= 0 ? text.substring(dash + 1) : '';
+}
+
+/** 比较两个非空预发布后缀：数字段按数值比较，其余按字典序，数字段小于字母段。 */
+function comparePrerelease(a: string, b: string): number {
+  const left: string[] = a.split('.');
+  const right: string[] = b.split('.');
+  const count: number = Math.max(left.length, right.length);
+  for (let i = 0; i < count; i += 1) {
+    if (i >= left.length) {
+      return -1;
+    }
+    if (i >= right.length) {
+      return 1;
+    }
+    const l: string = left[i];
+    const r: string = right[i];
+    const ln: number = Number(l);
+    const rn: number = Number(r);
+    const lNum: boolean = l.length > 0 && !Number.isNaN(ln) && String(ln) === l;
+    const rNum: boolean = r.length > 0 && !Number.isNaN(rn) && String(rn) === r;
+    if (lNum && rNum) {
+      if (ln !== rn) {
+        return ln < rn ? -1 : 1;
+      }
+    } else if (lNum !== rNum) {
+      return lNum ? -1 : 1;
+    } else if (l !== r) {
       return l < r ? -1 : 1;
     }
   }
   return 0;
+}
+
+/** 语义化比较：a < b 返回 -1，相等 0，a > b 返回 1（含预发布后缀，如 rc.1 < rc.2 < 正式版）。 */
+export function compareVersions(a: string, b: string): number {
+  if (parseVersion(a).length === 0 || parseVersion(b).length === 0) {
+    return 0;
+  }
+  const core: number = compareCore(a, b);
+  if (core !== 0) {
+    return core;
+  }
+  const pa: string = prereleaseOf(a);
+  const pb: string = prereleaseOf(b);
+  if (pa.length === 0 && pb.length === 0) {
+    return 0;
+  }
+  if (pa.length === 0) {
+    return 1;
+  }
+  if (pb.length === 0) {
+    return -1;
+  }
+  return comparePrerelease(pa, pb);
 }
 
 /**
@@ -115,6 +159,8 @@ export class HostCompat {
     const report: HostCompatReport = new HostCompatReport();
     report.version = version;
     if (version.length === 0) {
+      report.laneId = '';
+      report.laneLabel = '';
       return report;
     }
     if (compareCore(version, '0.2.2') < 0) {

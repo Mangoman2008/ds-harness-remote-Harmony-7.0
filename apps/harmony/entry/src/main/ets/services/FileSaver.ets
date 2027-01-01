@@ -43,8 +43,7 @@ export async function saveBufferToDocument(name: string, bytes: ArrayBuffer,
       const file = fileIo.openSync(target,
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       try {
-        const written: number = fileIo.writeSync(file.fd, bytes);
-        LinkLog.write('download', 'saved ' + written + ' / ' + bytes.byteLength + ' bytes -> ' + target);
+        writeAllSync(file.fd, bytes, target);
       } finally {
         fileIo.closeSync(file);
       }
@@ -67,9 +66,24 @@ export async function saveBufferToDocument(name: string, bytes: ArrayBuffer,
   const uri: string = uris2[0];
   const file = fileIo.openSync(uri, fileIo.OpenMode.READ_WRITE);
   try {
-    fileIo.writeSync(file.fd, bytes);
+    writeAllSync(file.fd, bytes, uri);
   } finally {
     fileIo.closeSync(file);
   }
   return uri;
+}
+
+/** writeSync 可能只写一部分（大文件/被中断）：循环写到全量，写不进去就抛错，别静默截断。 */
+function writeAllSync(fd: number, bytes: ArrayBuffer, target: string): void {
+  const total: number = bytes.byteLength;
+  let done: number = 0;
+  while (done < total) {
+    const chunk: ArrayBuffer = bytes.slice(done);
+    const written: number = fileIo.writeSync(fd, chunk);
+    if (written <= 0) {
+      throw new Error('写入 ' + target + ' 失败：只写了 ' + done + ' / ' + total + ' 字节');
+    }
+    done += written;
+  }
+  LinkLog.write('download', 'saved ' + done + ' / ' + total + ' bytes -> ' + target);
 }

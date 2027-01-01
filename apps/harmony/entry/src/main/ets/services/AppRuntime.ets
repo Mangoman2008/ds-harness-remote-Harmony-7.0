@@ -133,6 +133,8 @@ export class ChatItem {
   reason: string = '';
   questions: ChatQuestion[] = [];
   questionOutcome: string = ''; // '' pending | 'answered' | 'queued' | 'cancelled'
+  /** 问答卡当前页（0 起）；改页要 bump rev，让消息列表重建该条（@Builder 参数是值传递）。 */
+  questionPage: number = 0;
   /** 折叠的工具组正在跑时，最后那条命令的尾部文字（跑马灯用）。 */
   runTail: string = '';
   /** 该消息对应的事件序号，用于「从这里分叉」。 */
@@ -2691,6 +2693,8 @@ export class AppRuntime {
   /** 同一时刻只发一份 session/list：建连后首屏加载与事件触发的刷新可能并发，
    *  上游 #766 就是并发多次全量列表把中继打爆/断开。 */
   private sessionListInFlight: Promise<HarnessRemoteSession[]> | undefined = undefined;
+  /** 每次 openSession/reopen/openInitialSession 递增；只有最新一次才有权把 busy 清掉。 */
+  private openGeneration: number = 0;
 
   /** 链路快慢变化（中继 ↔ 直连）时同步给 HarnessClient / 列表预算。 */
   private applySlowLink(label: string): void {
@@ -2716,6 +2720,11 @@ export class AppRuntime {
    */
   private startTransportUpgrade(upgrader: TransportUpgrader, preferLan: boolean, deviceId: string): void {
     upgrader.promote(preferLan).then((upgraded: boolean) => {
+      if (this.upgrader !== upgrader) {
+        // 这次升级已随连接被收掉（断线/换主机）：promote 的 false 是「被关闭」，不是「升级失败」，
+        // 不能因此给主机记 10 分钟冷却。
+        return;
+      }
       if (upgraded) {
         return;
       }
@@ -2735,15 +2744,24 @@ export class AppRuntime {
       }
       logInfo('transport upgrade lan-only missed; retry with ice servers');
       upgrader.promote(false).then((second: boolean) => {
+        if (this.upgrader !== upgrader) {
+          return;
+        }
         if (!second) {
           logInfo('transport upgrade skipped after ice retry; staying on relay');
           this.markUpgradeFailure(deviceId);
         }
       }).catch(() => {
+        if (this.upgrader !== upgrader) {
+          return;
+        }
         logWarn('transport upgrade failed');
         this.markUpgradeFailure(deviceId);
       });
     }).catch(() => {
+      if (this.upgrader !== upgrader) {
+        return;
+      }
       logWarn('transport upgrade failed');
       this.markUpgradeFailure(deviceId);
     });
@@ -3087,7 +3105,7 @@ export class AppRuntime {
         && !core.isLargeMessagesNegotiated()) {
         try {
           const accepted: Object = await core.rpc('remote.secure.negotiate',
-            { 'maxMessageBytes': NEGOTIATED_SECURE_MESSAGE_BYTES }, 5000);
+            { 'maxMessageBytes': NEGOTIATED_SECURE_MESSAGE_BYTES }, 15000);
           const negotiated: Record<string, Object> | undefined = asRecord(accepted);
           if (negotiated === undefined || negotiated['maxMessageBytes'] !== NEGOTIATED_SECURE_MESSAGE_BYTES) {
             logWarn('secure message limit negotiation returned an invalid limit');
@@ -4697,6 +4715,7 @@ export class AppRuntime {
     if (harness === undefined) {
       return;
     }
+    const openGen: number = ++this.openGeneration;
     this.setBusy(true);
     this.errorMsg = '';
     this.notify();
@@ -4715,9 +4734,12 @@ export class AppRuntime {
       this.clearRetry();
     } catch (error) {
       if (this.isSupersededOpen(error) || this.currentSessionId !== sessionId) {
-        // 被后一次打开顶掉（用户连点/自动恢复抢先）：后一次会接管界面，这里安静退出
-        this.setBusy(false);
-        this.notify();
+        // 被后一次打开顶掉（用户连点/自动恢复抢先）：后一次会接管界面，这里安静退出；
+        // busy 归最新那次打开管，不能替它清掉（否则新会话加载中会闪空态）。
+        if (openGen === this.openGeneration) {
+          this.setBusy(false);
+          this.notify();
+        }
         return;
       }
       this.errorMsg = this.sessionStreamHint(error);
@@ -4729,8 +4751,10 @@ export class AppRuntime {
         }
       });
     }
-    this.setBusy(false);
-    this.notify();
+    if (openGen === this.openGeneration) {
+      this.setBusy(false);
+      this.notify();
+    }
   }
 
   /**
@@ -4754,6 +4778,7 @@ export class AppRuntime {
     if (this.busy) {
       return;
     }
+    const openGen: number = ++this.openGeneration;
     this.setBusy(true);
     this.errorMsg = '';
     this.clearRetry();
@@ -4773,8 +4798,10 @@ export class AppRuntime {
     } catch (error) {
       if (this.isSupersededOpen(error)) {
         logWarn('reopen superseded by a newer open');
-        this.setBusy(false);
-        this.notify();
+        if (openGen === this.openGeneration) {
+          this.setBusy(false);
+          this.notify();
+        }
         return;
       }
       const text: string = errorMessage(error);
@@ -4789,8 +4816,10 @@ export class AppRuntime {
         }
       });
     }
-    this.setBusy(false);
-    this.notify();
+    if (openGen === this.openGeneration) {
+      this.setBusy(false);
+      this.notify();
+    }
   }
 
   /**
@@ -6636,6 +6665,7 @@ export class AppRuntime {
     if (index < 0) {
       return;
     }
+    let selectedNow: boolean = false;
     const updated: ChatItem = cloneItem(item);
     const clonedQuestions: ChatQuestion[] = [];
     for (const source of updated.questions) {
@@ -6665,11 +6695,42 @@ export class AppRuntime {
           copy.selectedLabels = [];
         } else {
           copy.selectedLabels = [label];
+          selectedNow = true;
         }
       }
       break;
     }
+    // 单选：选中选项后自动翻到下一题（对齐上游 0.7.0）；再点一次取消选中时不翻页。
+    if (selectedNow) {
+      const maxPage: number = clonedQuestions.length > 1 ? clonedQuestions.length - 1 : 0;
+      if (updated.questionPage < maxPage) {
+        updated.questionPage = updated.questionPage + 1;
+      }
+    }
     updated.questions = clonedQuestions;
+    updated.rev += 1;
+    next[index] = updated;
+    this.messages = next;
+    this.notify();
+  }
+
+  /** 问答卡翻页（上一题/下一题/下一步）。改页必须 clone + bump rev，界面才会重建这一条。 */
+  setQuestionPage(item: ChatItem, page: number): void {
+    if (item.kind !== 'question' || item.questionOutcome.length > 0) {
+      return;
+    }
+    const maxPage: number = item.questions.length > 1 ? item.questions.length - 1 : 0;
+    const clamped: number = page < 0 ? 0 : (page > maxPage ? maxPage : page);
+    if (clamped === item.questionPage) {
+      return;
+    }
+    const next: ChatItem[] = this.messages.slice();
+    const index: number = next.indexOf(item);
+    if (index < 0) {
+      return;
+    }
+    const updated: ChatItem = cloneItem(item);
+    updated.questionPage = clamped;
     updated.rev += 1;
     next[index] = updated;
     this.messages = next;
@@ -7344,13 +7405,16 @@ export class AppRuntime {
    */
   private async openInitialSession(harness: HarnessAlphaClient, sessionId: string,
     title: string): Promise<void> {
+    const openGen: number = ++this.openGeneration;
     this.setBusy(true);
     this.notify();
     try {
       await this.openSessionInternal(harness, sessionId, title);
     } finally {
-      this.setBusy(false);
-      this.notify();
+      if (openGen === this.openGeneration) {
+        this.setBusy(false);
+        this.notify();
+      }
     }
   }
 
@@ -7395,8 +7459,6 @@ export class AppRuntime {
       if (this.isSupersededOpen(error)) {
         // 自动挑的会话被用户的点击（或另一次自动打开）顶掉：不是失败
         logWarn('initial session open superseded');
-        this.setBusy(false);
-        this.notify();
         return;
       }
       logError('open initial session failed');
@@ -7771,6 +7833,7 @@ export class AppRuntime {
     // 升级腿/升级协商先收掉：关掉隐藏 Web 里的 peer，别把一次连接的 DataChannel 留到下一次。
     const upgrader: TransportUpgrader | undefined = this.upgrader;
     this.upgrader = undefined;
+    this.upgradeIceRetryPending = false;
     if (upgrader !== undefined) {
       upgrader.close().catch(() => {
         return;
@@ -9918,6 +9981,7 @@ function cloneItem(item: ChatItem): ChatItem {
   copy.reason = item.reason;
   copy.questions = item.questions.slice();
   copy.questionOutcome = item.questionOutcome;
+  copy.questionPage = item.questionPage;
   copy.rev = item.rev;
   copy.noticeKind = item.noticeKind;
   copy.actionCommand = item.actionCommand;

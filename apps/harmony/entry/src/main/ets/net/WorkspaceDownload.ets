@@ -93,8 +93,11 @@ export async function fetchWorkspaceFile(rpc: RemoteClientCore, sessionId: strin
     const totalBytes: number = jsonNum(opened, 'totalBytes', -1);
     const declaredChunk: number = jsonNum(opened, 'chunkBytes', 0);
     const declaredWindow: number = jsonNum(opened, 'window', 0);
-    const expectedWindow: number = windowed ? WORKSPACE_DOWNLOAD_WINDOW : 0;
-    if (totalBytes < 0 || declaredChunk !== requestedBytes || declaredWindow !== expectedWindow) {
+    // Host 可回它自己的默认块（我们没请求 chunkBytes 时 = 512 KiB），也可能把我们请求的块调到自己的上限；
+    // 只要是一个合理正块就按它来，别因为「不等于请求值」把整次下载判死。
+    const chunkOk: boolean = declaredChunk > 0 && declaredChunk <= WORKSPACE_DOWNLOAD_CHUNK_4M_BYTES;
+    const windowOk: boolean = !windowed || declaredWindow === WORKSPACE_DOWNLOAD_WINDOW || declaredWindow === 0;
+    if (totalBytes < 0 || !chunkOk || !windowOk) {
       throw fail('Invalid workspace download response.');
     }
     if (totalBytes > maxBytes) {

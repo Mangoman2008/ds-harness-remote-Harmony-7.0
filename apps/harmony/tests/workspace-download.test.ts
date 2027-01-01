@@ -129,7 +129,7 @@ describe('fetchWorkspaceFile', () => {
   it('rejects files above the local size cap', async () => {
     const rpc = {
       rpc: vi.fn(async (method: string) => {
-        if (method === 'workspace.download.open') return { transferId: 'tr', totalBytes: 5000 }
+        if (method === 'workspace.download.open') return { transferId: 'tr', totalBytes: 5000, chunkBytes: 524288 }
         return {}
       })
     }
@@ -147,5 +147,43 @@ describe('streamDownloadSupported gating', () => {
     expect(mod.streamDownloadSupported([CAP1, CAP4], true, true)).toBe(true)
     expect(mod.streamDownloadSupported([CAP1, CAPW], true, false)).toBe(true)
     expect(mod.streamDownloadSupported([CAP1, CAPW], false, false)).toBe(false)
+  })
+})
+
+describe('host-chosen defaults (review fix)', () => {
+  it('accepts a host default chunkBytes when none was requested (window capability only)', async () => {
+    const payload = Uint8Array.from({ length: 600 }, (_, i) => i % 251)
+    const rpc = {
+      rpc: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === 'workspace.download.open') {
+          return { transferId: 'tr', totalBytes: payload.length, chunkBytes: 524288, window: params.window }
+        }
+        if (method === 'workspace.download.chunk') {
+          return { kind: 'workspace.binary.chunk', transferId: 'tr', index: 0, data: payload }
+        }
+        return {}
+      })
+    }
+    const caps = ['workspace.download.binary.v1', 'workspace.download.window.4.v1']
+    const out = await mod.fetchWorkspaceFile(rpc as any, 's1', '/x', caps, false, true, 4096)
+    expect(out.length).toBe(payload.length)
+    const open = rpc.rpc.mock.calls.find((c: unknown[]) => c[0] === 'workspace.download.open') as unknown[]
+    expect((open[1] as Record<string, unknown>).chunkBytes).toBeUndefined()
+    expect((open[1] as Record<string, unknown>).window).toBe(4)
+  })
+
+  it('accepts a clamped chunkBytes confirmed by the host', async () => {
+    const rpc = {
+      rpc: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === 'workspace.download.open') return { transferId: 'tr', totalBytes: 4, chunkBytes: 1024 }
+        if (method === 'workspace.download.chunk') {
+          return { kind: 'workspace.binary.chunk', transferId: 'tr', index: 0, data: new Uint8Array(4) }
+        }
+        return {}
+      })
+    }
+    const caps = ['workspace.download.binary.v1', 'workspace.download.chunk.1m.v1']
+    const out = await mod.fetchWorkspaceFile(rpc as any, 's1', '/x', caps, false, true, 4096)
+    expect(out.length).toBe(4)
   })
 })

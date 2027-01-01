@@ -43,6 +43,7 @@ import { ConnectAttemptGuard } from './ConnectAttemptGuard';
 import { NetworkMonitor, networkTypeLabel } from './NetworkMonitor';
 import { NetTrace, TraceSample } from '../util/NetTrace';
 import { LinkLog } from './LinkLog';
+import { removedHostIds } from '../util/HostCleanup';
 import { HostCompat, HostCompatReport } from './HostCompat';
 import { KeepAlive } from './KeepAlive';
 import { keepQueuedUnlessHostSaysIn } from '../util/QueuedPrompts';
@@ -2572,17 +2573,17 @@ export class AppRuntime {
    * 只清「上一次列表里有、这次列表里没有」的 host；第一次加载（prev 为空）不清。
    */
   private pruneRemovedHostCaches(previous: RemoteHostDevice[], next: RemoteHostDevice[]): void {
-    if (previous.length === 0 || next.length === 0) {
-      return;
-    }
-    const keep: Set<string> = new Set<string>();
-    for (const device of next) {
-      keep.add(device.deviceId);
-    }
+    const previousIds: string[] = [];
     for (const device of previous) {
-      if (device.deviceId.length > 0 && !keep.has(device.deviceId)) {
-        this.forgetHostCache(device.deviceId);
-      }
+      previousIds.push(device.deviceId);
+    }
+    const nextIds: string[] = [];
+    for (const device of next) {
+      nextIds.push(device.deviceId);
+    }
+    const removed: string[] = removedHostIds(previousIds, nextIds);
+    for (const deviceId of removed) {
+      this.forgetHostCache(deviceId);
     }
   }
 

@@ -5,7 +5,7 @@ import { jsonStr, jsonNum, jsonBool, jsonArr, asArray, asRecord } from '../proto
 import { AccountLoginResult, TokenPair, RemoteHostDevice, AuthorizedPeerDevice, DeviceIdentity } from '../model/Types';
 
 /** Fallback when the bundle info cannot be read; must match AppScope/app.json5. */
-const CLIENT_VERSION_FALLBACK: string = '0.17.429';
+const CLIENT_VERSION_FALLBACK: string = '0.17.430';
 
 let clientVersionValue: string = CLIENT_VERSION_FALLBACK;
 
@@ -128,7 +128,9 @@ function isPrivateHostname(hostPort: string): boolean {
   }
   const a = nums[0];
   const b = nums[1];
-  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+  // 127.0.0.0/8 整段都是 IPv4 loopback（上游 #1294）：只认 127.0.0.1 会把
+  // http://127.0.0.2:port 这类自建 server 误当成公网明文而拒绝。
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
     || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
 }
 

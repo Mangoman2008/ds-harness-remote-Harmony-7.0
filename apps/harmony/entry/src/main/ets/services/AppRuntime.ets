@@ -4170,7 +4170,10 @@ export class AppRuntime {
       throw new Error('文件 ' + Math.round(size / 1024 / 1024) + ' MB，超过本机下载上限 '
         + Math.round(maxBytes / 1024 / 1024) + ' MB');
     }
-    const chunk: number = 1024 * 1024;
+    // 单次 workspaceFiles/readBytes 最多 MAX_READ_BYTES-1（客户端 2 MiB 上限；Host 内部允许 4 MiB）。
+    // 对齐上游 0.7.0「更大的直连下载块」思路，先不动协议把块从 1 MiB 提到 2 MiB-1：
+    // 同样 5.7 MB 文件 RPC 往返 6 次 → 3 次。
+    const chunk: number = 2 * 1024 * 1024 - 1;
     const out: Uint8Array = new Uint8Array(size);
     let offset: number = 0;
     this.fileReadProgress = 0;

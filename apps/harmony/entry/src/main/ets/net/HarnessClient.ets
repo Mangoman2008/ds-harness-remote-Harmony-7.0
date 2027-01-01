@@ -1107,7 +1107,10 @@ export class HarnessAlphaClient {
       'path': path,
       'options': options
     };
-    const value: Object = await this.callValue('workspaceFiles/readBytes', args);
+    // 2 MiB 块 base64 后约 2.7 MB：中继只有几十 KB/s，按默认 30s 必超时；
+    // 慢链路给 3 分钟，局域网 30s 足够。
+    const budgetMs: number = this.slowLink ? 180000 : 30000;
+    const value: Object = await this.callValue('workspaceFiles/readBytes', args, budgetMs);
     const root: Record<string, Object> | undefined = asRecord(value);
     const data: string = root !== undefined ? jsonStr(root, 'data', '') : '';
     if (data.length === 0) {
